@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { sealData } from 'iron-session';
-import { exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
+import { exportJWK, generateKeyPair, SignJWT, type JWK, type KeyLike } from 'jose';
 import { NextRequest } from 'next/server';
 import type { User } from '@workos-inc/node';
 
@@ -27,7 +27,7 @@ const ENV_KEYS = ['WORKOS_API_HOSTNAME', 'WORKOS_API_HTTPS', 'WORKOS_API_PORT'] 
 type KeyEntry = {
   alg: string;
   kid: string;
-  privateKey: CryptoKey;
+  privateKey: KeyLike;
   jwk: JWK;
 };
 
@@ -37,7 +37,6 @@ describe('JWT algorithm verification against mixed JWKS', () => {
   let originalEnv: Record<string, string | undefined>;
   const entries = new Map<string, KeyEntry>();
   let rsaNoAlgKey: KeyEntry;
-  let mlDsaEntry: KeyEntry | undefined;
 
   beforeAll(async () => {
     originalEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -48,7 +47,6 @@ describe('JWT algorithm verification against mixed JWKS', () => {
       { alg: 'ES384', kid: 'kid-es384' },
       { alg: 'ES512', kid: 'kid-es512' },
       { alg: 'EdDSA', kid: 'kid-eddsa' },
-      { alg: 'Ed25519', kid: 'kid-ed25519' },
     ];
 
     for (const { alg, kid } of specs) {
@@ -66,25 +64,12 @@ describe('JWT algorithm verification against mixed JWKS', () => {
       jwk: { ...(await exportJWK(rsaNoAlg.publicKey)), kid: 'kid-rsa-no-alg', use: 'sig' },
     };
 
-    try {
-      const mlDsa = await generateKeyPair('ML-DSA-65');
-      mlDsaEntry = {
-        alg: 'ML-DSA-65',
-        kid: 'kid-ml-dsa-65',
-        privateKey: mlDsa.privateKey,
-        jwk: { ...(await exportJWK(mlDsa.publicKey)), kid: 'kid-ml-dsa-65', alg: 'ML-DSA-65', use: 'sig' },
-      };
-    } catch {
-      // Runtime WebCrypto does not support ML-DSA-65 (e.g., Node 22); synthetic PQ key below still tests tolerance.
-    }
-
     const rs256OnlyKeys: JWK[] = [entries.get('RS256')!.jwk];
     const jwksKeys: JWK[] = [
       ...Array.from(entries.values(), (e) => e.jwk),
       rsaNoAlgKey.jwk,
-      // Include a future/unrecognized key alongside valid keys to verify JWKS parsing does not fail.
+      // Include a future/unrecognized PQ key alongside valid keys to verify JWKS parsing does not fail.
       { kty: 'AKP', alg: 'ML-DSA-87', kid: 'kid-future-pq', use: 'sig', pub: 'AAAA' } as JWK,
-      ...(mlDsaEntry ? [mlDsaEntry.jwk] : []),
     ];
 
     server = http.createServer((req, res) => {
@@ -139,7 +124,7 @@ describe('JWT algorithm verification against mixed JWKS', () => {
     return updateSession(request);
   }
 
-  async function signUserToken(alg: string, kid: string, privateKey: CryptoKey) {
+  async function signUserToken(alg: string, kid: string, privateKey: KeyLike) {
     const now = Math.floor(Date.now() / 1000);
     return new SignJWT({ sid: 'session_123', auth_time: now })
       .setProtectedHeader({ alg, kid })
@@ -171,7 +156,7 @@ describe('JWT algorithm verification against mixed JWKS', () => {
     }
   });
 
-  it.each(['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA', 'Ed25519'])(
+  it.each(['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA'])(
     'accepts %s tokens against a mixed JWKS containing non-RSA and PQ keys',
     async (alg) => {
       const entry = entries.get(alg)!;
@@ -182,16 +167,6 @@ describe('JWT algorithm verification against mixed JWKS', () => {
     },
   );
 
-  it('accepts ML-DSA-65 tokens when supported by runtime WebCrypto', async () => {
-    if (!mlDsaEntry) {
-      return;
-    }
-    const token = await signUserToken(mlDsaEntry.alg, mlDsaEntry.kid, mlDsaEntry.privateKey);
-    const { session } = await requestWithAccessToken(token);
-
-    expect(session.user?.id).toBe(TEST_USER.id);
-  });
-
   it('rejects PS256 even when the matching RSA JWK omits alg', async () => {
     const token = await signUserToken(rsaNoAlgKey.alg, rsaNoAlgKey.kid, rsaNoAlgKey.privateKey);
     const { session } = await requestWithAccessToken(token);
@@ -199,15 +174,13 @@ describe('JWT algorithm verification against mixed JWKS', () => {
     expect(session.user).toBeNull();
   });
 
-  it('rejects alg:none and HS256 tokens', async () => {
+  it('rejects disallowed algorithms (none, HS256, ML-DSA-87) as invalid tokens rather than JWKS outages', async () => {
     const now = Math.floor(Date.now() / 1000);
-    const noneToken =
-      Buffer.from(JSON.stringify({ alg: 'none', kid: 'kid-rs256' })).toString('base64url') +
-      '.' +
-      Buffer.from(JSON.stringify({ sub: TEST_USER.id, sid: 'session_123', auth_time: now, exp: now + 3600 })).toString(
-        'base64url',
-      ) +
-      '.';
+    const payload = Buffer.from(
+      JSON.stringify({ sub: TEST_USER.id, sid: 'session_123', auth_time: now, exp: now + 3600 }),
+    ).toString('base64url');
+    const noneToken = `${Buffer.from(JSON.stringify({ alg: 'none', kid: 'kid-rs256' })).toString('base64url')}.${payload}.`;
+    const mlDsaToken = `${Buffer.from(JSON.stringify({ alg: 'ML-DSA-87', kid: 'kid-future-pq' })).toString('base64url')}.${payload}.AAAA`;
     const hsToken = await new SignJWT({ sid: 'session_123', auth_time: now })
       .setProtectedHeader({ alg: 'HS256', kid: 'kid-rs256' })
       .setSubject(TEST_USER.id)
@@ -215,7 +188,11 @@ describe('JWT algorithm verification against mixed JWKS', () => {
       .setExpirationTime(now + 3600)
       .sign(new TextEncoder().encode('super-secret-hmac-key-for-testing-only'));
 
-    expect((await requestWithAccessToken(noneToken)).session.user).toBeNull();
-    expect((await requestWithAccessToken(hsToken)).session.user).toBeNull();
+    for (const token of [noneToken, hsToken, mlDsaToken]) {
+      const { session, headers } = await requestWithAccessToken(token);
+      expect(session.user).toBeNull();
+      // Clearing wos-session proves the token was classified as invalid, not JWKS unavailable.
+      expect(headers.getSetCookie().some((c) => c.startsWith('wos-session=;'))).toBe(true);
+    }
   });
 });

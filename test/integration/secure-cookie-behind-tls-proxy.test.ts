@@ -28,7 +28,7 @@ import https from 'node:https';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
+import { exportJWK, generateKeyPair, SignJWT, type JWK, type KeyLike } from 'jose';
 import { NextRequest, type NextFetchEvent } from 'next/server';
 import { ResponseCookies } from 'next/dist/server/web/spec-extension/cookies.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -108,7 +108,7 @@ let proxyServer: https.Server | undefined;
 let appPort = 0;
 let proxyPort = 0;
 let certPem = '';
-let signingKey: CryptoKey;
+let signingKey: KeyLike;
 let publicJwk: JWK;
 let authkit: typeof import('../../src/index.js');
 let callbackRoute: ReturnType<(typeof authkit)['handleAuth']>;
@@ -121,7 +121,7 @@ let httpsRedirectMiddleware: ReturnType<(typeof authkit)['authkitProxy']>;
 
 async function authenticationResponse(expiresInSeconds: number) {
   const now = Math.floor(Date.now() / 1000);
-  const accessToken = await new SignJWT({ sid: 'session_integration_test', auth_time: now - 120 })
+  const accessToken = await new SignJWT({ sid: 'session_integration_test' })
     .setProtectedHeader({ alg: 'ES256', kid: publicJwk.kid })
     .setSubject(USER.id)
     .setIssuedAt(now - 120)

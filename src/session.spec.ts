@@ -383,7 +383,7 @@ describe('session.ts', () => {
       expect(jwtVerify).toHaveBeenCalledTimes(1);
       expect((jwtVerify as Mock).mock.calls[0][0]).toBe(mockSession.accessToken);
       expect((jwtVerify as Mock).mock.calls[0][2]).toEqual({
-        algorithms: ['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA', 'Ed25519', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'],
+        algorithms: ['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA'],
       });
     });
 
@@ -412,7 +412,7 @@ describe('session.ts', () => {
         expect(jwtVerify).toHaveBeenCalledTimes(1);
         expect((jwtVerify as Mock).mock.calls[0][0]).toBe(mockSession.accessToken);
         expect((jwtVerify as Mock).mock.calls[0][2]).toEqual({
-          algorithms: ['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA', 'Ed25519', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'],
+          algorithms: ['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA'],
           issuer: 'https://auth.example.com',
         });
       } finally {
@@ -448,7 +448,7 @@ describe('session.ts', () => {
 
         expect(jwtVerify).toHaveBeenCalledTimes(1);
         expect((jwtVerify as Mock).mock.calls[0][2]).toEqual({
-          algorithms: ['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA', 'Ed25519', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'],
+          algorithms: ['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA'],
           issuer: ['https://auth.example.com', 'https://api.workos.com/user_management/client_123'],
         });
       } finally {
