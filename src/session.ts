@@ -723,11 +723,18 @@ function isUserAccessTokenPayload(payload: JWTPayload): boolean {
   );
 }
 
+// Restrict JWS algorithms explicitly so non-allowlisted variants (none, HS*, PS*, RS384/512) are rejected even if a JWK omits alg.
+// ML-DSA-* is omitted until sealed session cookies can exceed 4 KiB and Node 22 WebCrypto supports it.
+const ALLOWED_JWT_ALGORITHMS = ['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA'];
+
 async function verifyAccessToken(accessToken: string): Promise<AccessTokenVerification> {
   const issuer = getExpectedIssuer();
 
   try {
-    const { payload } = await jwtVerify(accessToken, JWKS(), issuer ? { issuer } : undefined);
+    const { payload } = await jwtVerify(accessToken, JWKS(), {
+      algorithms: ALLOWED_JWT_ALGORITHMS,
+      ...(issuer ? { issuer } : {}),
+    });
     if (!isUserAccessTokenPayload(payload)) {
       return { status: 'invalid', cause: new Error('Access token is not a user access token') };
     }

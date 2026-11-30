@@ -163,6 +163,7 @@ describe('authkit-callback-route', () => {
 
       expect(response.status).toBe(500);
       expect(jwtVerify).toHaveBeenCalledWith('access123', expect.any(Function), {
+        algorithms: ['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA'],
         issuer: 'https://auth.example.com',
       });
       expect((await cookies()).get('wos-session')).toBeUndefined();
