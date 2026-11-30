@@ -723,11 +723,27 @@ function isUserAccessTokenPayload(payload: JWTPayload): boolean {
   );
 }
 
+// Restrict JWS algorithms explicitly so non-allowlisted variants (none, HS*, PS*, RS384/512) are rejected even if a JWK omits alg.
+const ALLOWED_JWT_ALGORITHMS = [
+  'RS256',
+  'ES256',
+  'ES384',
+  'ES512',
+  'EdDSA',
+  'Ed25519',
+  'ML-DSA-44',
+  'ML-DSA-65',
+  'ML-DSA-87',
+];
+
 async function verifyAccessToken(accessToken: string): Promise<AccessTokenVerification> {
   const issuer = getExpectedIssuer();
 
   try {
-    const { payload } = await jwtVerify(accessToken, JWKS(), issuer ? { issuer } : undefined);
+    const { payload } = await jwtVerify(accessToken, JWKS(), {
+      algorithms: ALLOWED_JWT_ALGORITHMS,
+      ...(issuer ? { issuer } : {}),
+    });
     if (!isUserAccessTokenPayload(payload)) {
       return { status: 'invalid', cause: new Error('Access token is not a user access token') };
     }

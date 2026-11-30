@@ -382,7 +382,9 @@ describe('session.ts', () => {
 
       expect(jwtVerify).toHaveBeenCalledTimes(1);
       expect((jwtVerify as Mock).mock.calls[0][0]).toBe(mockSession.accessToken);
-      expect((jwtVerify as Mock).mock.calls[0][2]).toBeUndefined();
+      expect((jwtVerify as Mock).mock.calls[0][2]).toEqual({
+        algorithms: ['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA', 'Ed25519', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'],
+      });
     });
 
     it('should validate the issuer claim when WORKOS_ISSUER is set', async () => {
@@ -409,7 +411,10 @@ describe('session.ts', () => {
 
         expect(jwtVerify).toHaveBeenCalledTimes(1);
         expect((jwtVerify as Mock).mock.calls[0][0]).toBe(mockSession.accessToken);
-        expect((jwtVerify as Mock).mock.calls[0][2]).toEqual({ issuer: 'https://auth.example.com' });
+        expect((jwtVerify as Mock).mock.calls[0][2]).toEqual({
+          algorithms: ['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA', 'Ed25519', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'],
+          issuer: 'https://auth.example.com',
+        });
       } finally {
         setEnvVar(envVariables, 'WORKOS_ISSUER', originalIssuer);
       }
@@ -443,6 +448,7 @@ describe('session.ts', () => {
 
         expect(jwtVerify).toHaveBeenCalledTimes(1);
         expect((jwtVerify as Mock).mock.calls[0][2]).toEqual({
+          algorithms: ['RS256', 'ES256', 'ES384', 'ES512', 'EdDSA', 'Ed25519', 'ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'],
           issuer: ['https://auth.example.com', 'https://api.workos.com/user_management/client_123'],
         });
       } finally {
