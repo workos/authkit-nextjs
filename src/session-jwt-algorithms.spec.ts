@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { sealData } from 'iron-session';
-import { exportJWK, generateKeyPair, SignJWT, type JWK, type KeyLike } from 'jose';
+import { exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
 import { NextRequest } from 'next/server';
 import type { User } from '@workos-inc/node';
 
@@ -27,7 +27,7 @@ const ENV_KEYS = ['WORKOS_API_HOSTNAME', 'WORKOS_API_HTTPS', 'WORKOS_API_PORT'] 
 type KeyEntry = {
   alg: string;
   kid: string;
-  privateKey: KeyLike;
+  privateKey: CryptoKey;
   jwk: JWK;
 };
 
@@ -37,6 +37,7 @@ describe('JWT algorithm verification against mixed JWKS', () => {
   let originalEnv: Record<string, string | undefined>;
   const entries = new Map<string, KeyEntry>();
   let rsaNoAlgKey: KeyEntry;
+  let mlDsaKey: KeyEntry | undefined;
 
   beforeAll(async () => {
     originalEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
@@ -64,12 +65,21 @@ describe('JWT algorithm verification against mixed JWKS', () => {
       jwk: { ...(await exportJWK(rsaNoAlg.publicKey)), kid: 'kid-rsa-no-alg', use: 'sig' },
     };
 
+    try {
+      const mlDsa = await generateKeyPair('ML-DSA-65');
+      const jwk: JWK = { ...(await exportJWK(mlDsa.publicKey)), kid: 'kid-ml-dsa-65', alg: 'ML-DSA-65', use: 'sig' };
+      mlDsaKey = { alg: 'ML-DSA-65', kid: 'kid-ml-dsa-65', privateKey: mlDsa.privateKey, jwk };
+    } catch {
+      // This runtime's WebCrypto has no ML-DSA (Node 22).
+    }
+
     const rs256OnlyKeys: JWK[] = [entries.get('RS256')!.jwk];
     const jwksKeys: JWK[] = [
       ...Array.from(entries.values(), (e) => e.jwk),
       rsaNoAlgKey.jwk,
       // The same RSA key pinned to RS256 by its JWK `alg`, so jose won't use it for a PS256 token.
       { ...rsaNoAlgKey.jwk, kid: 'kid-rsa-pinned-rs256', alg: 'RS256' },
+      ...(mlDsaKey ? [mlDsaKey.jwk] : []),
       // Include a future/unrecognized PQ key alongside valid keys to verify JWKS parsing does not fail.
       { kty: 'AKP', alg: 'ML-DSA-87', kid: 'kid-future-pq', use: 'sig', pub: 'AAAA' } as JWK,
     ];
@@ -126,7 +136,7 @@ describe('JWT algorithm verification against mixed JWKS', () => {
     return updateSession(request);
   }
 
-  async function signUserToken(alg: string, kid: string, privateKey: KeyLike) {
+  async function signUserToken(alg: string, kid: string, privateKey: CryptoKey) {
     const now = Math.floor(Date.now() / 1000);
     return new SignJWT({ sid: 'session_123', auth_time: now })
       .setProtectedHeader({ alg, kid })
@@ -136,9 +146,10 @@ describe('JWT algorithm verification against mixed JWKS', () => {
       .sign(privateKey);
   }
 
-  it('remains backwards compatible with a legacy RS256-only JWKS', async () => {
+  it('remains backwards compatible with a legacy RS256-only JWKS, downloaded uncached', async () => {
     const prevClientId = process.env.WORKOS_CLIENT_ID;
     process.env.WORKOS_CLIENT_ID = 'client_rs256_legacy';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
     try {
       vi.resetModules();
       const { updateSession: legacyUpdateSession } = await import('./session.js');
@@ -153,7 +164,11 @@ describe('JWT algorithm verification against mixed JWKS', () => {
       const { session } = await legacyUpdateSession(request);
 
       expect(session.user?.id).toBe(TEST_USER.id);
+      // Next 13/14 cache fetch by default; `revalidate: 0` keeps a rotated JWKS from being served stale.
+      const jwksCall = fetchSpy.mock.calls.find(([url]) => String(url).endsWith('/sso/jwks/client_rs256_legacy'));
+      expect(jwksCall?.[1]).toMatchObject({ next: { revalidate: 0 } });
     } finally {
+      fetchSpy.mockRestore();
       process.env.WORKOS_CLIENT_ID = prevClientId;
     }
   });
@@ -185,13 +200,24 @@ describe('JWT algorithm verification against mixed JWKS', () => {
     expect(headers.getSetCookie().some((c) => c.startsWith('wos-session=;'))).toBe(true);
   });
 
-  it('rejects none, HS256, and algorithms jose cannot verify (ML-DSA-87) as invalid tokens rather than JWKS outages', async () => {
+  it('verifies ML-DSA-65 tokens when the runtime supports ML-DSA', async (ctx) => {
+    if (!mlDsaKey) {
+      ctx.skip();
+      return;
+    }
+    // Verification only: a sealed ML-DSA session is too large for the single wos-session cookie in a real browser.
+    const token = await signUserToken(mlDsaKey.alg, mlDsaKey.kid, mlDsaKey.privateKey);
+    const { session } = await requestWithAccessToken(token);
+
+    expect(session.user?.id).toBe(TEST_USER.id);
+  });
+
+  it('rejects none and HS256 tokens as invalid tokens rather than JWKS outages', async () => {
     const now = Math.floor(Date.now() / 1000);
     const payload = Buffer.from(
       JSON.stringify({ sub: TEST_USER.id, sid: 'session_123', auth_time: now, exp: now + 3600 }),
     ).toString('base64url');
     const noneToken = `${Buffer.from(JSON.stringify({ alg: 'none', kid: 'kid-rs256' })).toString('base64url')}.${payload}.`;
-    const mlDsaToken = `${Buffer.from(JSON.stringify({ alg: 'ML-DSA-87', kid: 'kid-future-pq' })).toString('base64url')}.${payload}.AAAA`;
     const hsToken = await new SignJWT({ sid: 'session_123', auth_time: now })
       .setProtectedHeader({ alg: 'HS256', kid: 'kid-rs256' })
       .setSubject(TEST_USER.id)
@@ -199,7 +225,7 @@ describe('JWT algorithm verification against mixed JWKS', () => {
       .setExpirationTime(now + 3600)
       .sign(new TextEncoder().encode('super-secret-hmac-key-for-testing-only'));
 
-    for (const token of [noneToken, hsToken, mlDsaToken]) {
+    for (const token of [noneToken, hsToken]) {
       const { session, headers } = await requestWithAccessToken(token);
       expect(session.user).toBeNull();
       // Clearing wos-session proves the token was classified as invalid, not JWKS unavailable.
