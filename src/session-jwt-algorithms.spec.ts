@@ -68,6 +68,8 @@ describe('JWT algorithm verification against mixed JWKS', () => {
     const jwksKeys: JWK[] = [
       ...Array.from(entries.values(), (e) => e.jwk),
       rsaNoAlgKey.jwk,
+      // The same RSA key pinned to RS256 by its JWK `alg`, so jose won't use it for a PS256 token.
+      { ...rsaNoAlgKey.jwk, kid: 'kid-rsa-pinned-rs256', alg: 'RS256' },
       // Include a future/unrecognized PQ key alongside valid keys to verify JWKS parsing does not fail.
       { kty: 'AKP', alg: 'ML-DSA-87', kid: 'kid-future-pq', use: 'sig', pub: 'AAAA' } as JWK,
     ];
@@ -172,6 +174,15 @@ describe('JWT algorithm verification against mixed JWKS', () => {
     const { session } = await requestWithAccessToken(token);
 
     expect(session.user?.id).toBe(TEST_USER.id);
+  });
+
+  it('rejects a PS256 token when the matching RSA JWK pins alg to RS256', async () => {
+    // A JWK's `alg` pins the key to one algorithm, which lets WorkOS restrict algorithms per key without an SDK allowlist.
+    const token = await signUserToken('PS256', 'kid-rsa-pinned-rs256', rsaNoAlgKey.privateKey);
+    const { session, headers } = await requestWithAccessToken(token);
+
+    expect(session.user).toBeNull();
+    expect(headers.getSetCookie().some((c) => c.startsWith('wos-session=;'))).toBe(true);
   });
 
   it('rejects none, HS256, and algorithms jose cannot verify (ML-DSA-87) as invalid tokens rather than JWKS outages', async () => {
