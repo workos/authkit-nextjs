@@ -55,7 +55,7 @@ describe('JWT algorithm verification against mixed JWKS', () => {
       entries.set(alg, { alg, kid, privateKey, jwk });
     }
 
-    // RSA key without `alg` verifies the explicit allowlist blocks PS256 even when JWK omits alg.
+    // RSA key without `alg`: the SDK has no algorithm allowlist, so a PS256 token from this key verifies.
     const rsaNoAlg = await generateKeyPair('PS256');
     rsaNoAlgKey = {
       alg: 'PS256',
@@ -68,6 +68,8 @@ describe('JWT algorithm verification against mixed JWKS', () => {
     const jwksKeys: JWK[] = [
       ...Array.from(entries.values(), (e) => e.jwk),
       rsaNoAlgKey.jwk,
+      // The same RSA key pinned to RS256 by its JWK `alg`, so jose won't use it for a PS256 token.
+      { ...rsaNoAlgKey.jwk, kid: 'kid-rsa-pinned-rs256', alg: 'RS256' },
       // Include a future/unrecognized PQ key alongside valid keys to verify JWKS parsing does not fail.
       { kty: 'AKP', alg: 'ML-DSA-87', kid: 'kid-future-pq', use: 'sig', pub: 'AAAA' } as JWK,
     ];
@@ -167,14 +169,23 @@ describe('JWT algorithm verification against mixed JWKS', () => {
     },
   );
 
-  it('rejects PS256 even when the matching RSA JWK omits alg', async () => {
+  it('accepts PS256 tokens signed by an RSA JWK without alg', async () => {
     const token = await signUserToken(rsaNoAlgKey.alg, rsaNoAlgKey.kid, rsaNoAlgKey.privateKey);
     const { session } = await requestWithAccessToken(token);
 
-    expect(session.user).toBeNull();
+    expect(session.user?.id).toBe(TEST_USER.id);
   });
 
-  it('rejects disallowed algorithms (none, HS256, ML-DSA-87) as invalid tokens rather than JWKS outages', async () => {
+  it('rejects a PS256 token when the matching RSA JWK pins alg to RS256', async () => {
+    // A JWK's `alg` pins the key to one algorithm, which lets WorkOS restrict algorithms per key without an SDK allowlist.
+    const token = await signUserToken('PS256', 'kid-rsa-pinned-rs256', rsaNoAlgKey.privateKey);
+    const { session, headers } = await requestWithAccessToken(token);
+
+    expect(session.user).toBeNull();
+    expect(headers.getSetCookie().some((c) => c.startsWith('wos-session=;'))).toBe(true);
+  });
+
+  it('rejects none, HS256, and algorithms jose cannot verify (ML-DSA-87) as invalid tokens rather than JWKS outages', async () => {
     const now = Math.floor(Date.now() / 1000);
     const payload = Buffer.from(
       JSON.stringify({ sub: TEST_USER.id, sid: 'session_123', auth_time: now, exp: now + 3600 }),
