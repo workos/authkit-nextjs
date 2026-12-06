@@ -315,6 +315,37 @@ describe('session.ts', () => {
       setEnvVar(envVariables, 'WORKOS_COOKIE_PASSWORD', originalWorkosCookiePassword);
     });
 
+    it('should accept a session too large for one cookie, stored as numbered chunks', async () => {
+      (jwtVerify as Mock).mockResolvedValue(verifiedUserAccessToken);
+      const accessToken = await generateTestToken({
+        permissions: Array.from({ length: 150 }, (_, index) => `resource-${index}:read`),
+      });
+      const sealedSession = await sealData(
+        { accessToken, refreshToken: 'refresh_token_123', user: mockSession.user },
+        { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+      );
+      const request = new NextRequest(new URL('http://example.com/protected'));
+      (sealedSession.match(/.{1,3800}/g) ?? []).forEach((chunk, index) =>
+        request.cookies.set(`wos-session.${index}`, chunk),
+      );
+
+      const result = await updateSessionMiddleware(
+        request,
+        false,
+        {
+          enabled: true,
+          unauthenticatedPaths: [],
+        },
+        process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI as string,
+        [],
+      );
+
+      expect({ isOversized: sealedSession.length > 4096, status: result.status }).toEqual({
+        isOversized: true,
+        status: 200,
+      });
+    });
+
     it('should return early if there is no session', async () => {
       const request = new NextRequest(new URL('http://example.com'));
       const result = await updateSessionMiddleware(

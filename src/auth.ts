@@ -4,11 +4,11 @@ import { decodeJwt } from 'jose';
 import { revalidatePath, revalidateTag } from 'next/cache';
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { WORKOS_COOKIE_NAME } from './env-variables.js';
 import { forwardedOriginUrl, getCookieOptions, getPKCECookieOptions, originUrlsFromHeaders } from './cookie.js';
 import { getAuthorizationUrl } from './get-authorization-url.js';
 import type { AccessToken, GetAuthURLOptions, SwitchToOrganizationOptions, UserInfo } from './interfaces.js';
 import { PKCE_COOKIE_NAME, setPKCECookie } from './pkce.js';
+import { getSessionCookieNames } from './session-cookie.js';
 import { getSessionFromCookie, refreshSession, withAuth } from './session.js';
 import { getWorkOS } from './workos.js';
 
@@ -88,15 +88,16 @@ export async function signOut({ returnTo }: { returnTo?: string } = {}) {
     }
   } finally {
     const nextCookies = await cookies();
-    const cookieName = WORKOS_COOKIE_NAME || 'wos-session';
     const headersList = await headers();
     const originUrls = [...originUrlsFromHeaders(headersList), forwardedOriginUrl(headersList)];
     const { domain, path, sameSite, secure } = getCookieOptions(originUrls);
-    try {
-      nextCookies.delete({ name: cookieName, domain, path, sameSite, secure });
-    } catch {
-      // Some environments (e.g., vinext) only accept a string cookie name
-      nextCookies.delete(cookieName);
+    for (const cookieName of getSessionCookieNames(nextCookies)) {
+      try {
+        nextCookies.delete({ name: cookieName, domain, path, sameSite, secure });
+      } catch {
+        // Some environments (e.g., vinext) only accept a string cookie name
+        nextCookies.delete(cookieName);
+      }
     }
 
     // Clear any lingering PKCE verifier cookies so orphans from abandoned
