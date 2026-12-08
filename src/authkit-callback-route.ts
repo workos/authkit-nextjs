@@ -4,10 +4,11 @@ import { cookies } from 'next/headers';
 import { getURLFromRedirectError } from 'next/dist/client/components/redirect.js';
 import * as v from 'valibot';
 import { forwardedOriginUrl, getCookieOptions, getPKCECookieOptions, serializeCookie } from './cookie.js';
-import { WORKOS_CLIENT_ID, WORKOS_COOKIE_NAME, WORKOS_COOKIE_PASSWORD } from './env-variables.js';
+import { WORKOS_CLIENT_ID, WORKOS_COOKIE_PASSWORD } from './env-variables.js';
 import { CallbackError } from './errors.js';
 import { getAuthorizationUrl } from './get-authorization-url.js';
 import { HandleAuthOptions } from './interfaces.js';
+import { setSessionCookies } from './session-cookie.js';
 import {
   PKCE_COOKIE_NAME,
   appendPKCESetCookieHeader,
@@ -199,7 +200,7 @@ export function handleAuth(options: HandleAuthOptions = {}) {
           const redirectUrl = getURLFromRedirectError(error as Parameters<typeof getURLFromRedirectError>[0]);
           if (redirectUrl === null) {
             const nextCookies = await cookies();
-            nextCookies.set(WORKOS_COOKIE_NAME || 'wos-session', '', getCookieOptions(originUrls, { expired: true }));
+            setSessionCookies(nextCookies, '', getCookieOptions(originUrls, { expired: true }));
           }
           throw error;
         }

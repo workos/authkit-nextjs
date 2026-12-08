@@ -11,15 +11,8 @@ import {
   getCookieOptions,
   getJwtCookie,
   originUrlsFromHeaders,
-  serializeCookie,
 } from './cookie.js';
-import {
-  WORKOS_CLIENT_ID,
-  WORKOS_COOKIE_NAME,
-  WORKOS_COOKIE_PASSWORD,
-  WORKOS_ISSUER,
-  WORKOS_REDIRECT_URI,
-} from './env-variables.js';
+import { WORKOS_CLIENT_ID, WORKOS_COOKIE_PASSWORD, WORKOS_ISSUER, WORKOS_REDIRECT_URI } from './env-variables.js';
 import { TokenRefreshError, getSessionErrorContext } from './errors.js';
 import { getAuthorizationUrl } from './get-authorization-url.js';
 import {
@@ -37,9 +30,10 @@ import { getWorkOS } from './workos.js';
 import type { AuthenticationResponse } from '@workos-inc/node';
 import { parse, tokensToRegexp } from 'path-to-regexp';
 import { handleAuthkitHeaders } from './middleware-helpers.js';
+import { appendSessionCookieHeaders, readSessionCookie, setSessionCookies } from './session-cookie.js';
 import { evaluateRecentAuth, lazy, setCachePreventionHeaders } from './utils.js';
 
-const sessionHeaderName = 'x-workos-session';
+export const sessionHeaderName = 'x-workos-session';
 const middlewareHeaderName = 'x-workos-middleware';
 const signUpPathsHeaderName = 'x-sign-up-paths';
 const jwtCookieName = 'workos-access-token';
@@ -72,10 +66,12 @@ function applyCacheSecurityHeaders(
   request: NextRequest,
   sessionData?: { accessToken?: string } | Session,
 ): void {
-  const cookieName = WORKOS_COOKIE_NAME || 'wos-session';
-
   // Only apply cache headers for authenticated requests
-  if (!sessionData?.accessToken && !request.cookies.has(cookieName) && !request.headers.has('authorization')) {
+  if (
+    !sessionData?.accessToken &&
+    readSessionCookie(request.cookies) === undefined &&
+    !request.headers.has('authorization')
+  ) {
     return;
   }
 
@@ -267,15 +263,10 @@ async function updateSession(
   const hasValidSession = accessTokenVerification.status === 'valid';
   const isExpiring = hasValidSession && isTokenExpiring(session.accessToken, options.refreshBufferSeconds);
 
-  const cookieName = WORKOS_COOKIE_NAME || 'wos-session';
-
   applyCacheSecurityHeaders(newRequestHeaders, request, session);
 
   const clearSessionCookies = () => {
-    newRequestHeaders.append(
-      'Set-Cookie',
-      serializeCookie(cookieName, '', getCookieOptions(originUrls, { expired: true })),
-    );
+    appendSessionCookieHeaders(newRequestHeaders, request.cookies, '', getCookieOptions(originUrls, { expired: true }));
 
     if (options.eagerAuth) {
       newRequestHeaders.append('Set-Cookie', getJwtCookie(null, originUrls, true));
@@ -283,7 +274,7 @@ async function updateSession(
   };
 
   const respondWithCurrentToken = (): AuthkitResponse => {
-    newRequestHeaders.set(sessionHeaderName, request.cookies.get(cookieName)!.value);
+    newRequestHeaders.set(sessionHeaderName, readSessionCookie(request.cookies)!);
 
     const {
       sid: sessionId,
@@ -389,7 +380,7 @@ async function updateSession(
       authenticationMethod,
     });
 
-    newRequestHeaders.append('Set-Cookie', serializeCookie(cookieName, encryptedSession, getCookieOptions(originUrls)));
+    appendSessionCookieHeaders(newRequestHeaders, request.cookies, encryptedSession, getCookieOptions(originUrls));
     if (verificationError) {
       throw verificationError;
     }
@@ -529,8 +520,8 @@ async function refreshSession({
 
   const { sealed, error } = await encryptRefreshedSession(session, refreshResult);
   const headersList = await headers();
-  (await cookies()).set(
-    WORKOS_COOKIE_NAME || 'wos-session',
+  setSessionCookies(
+    await cookies(),
     sealed,
     getCookieOptions([...originUrlsFromHeaders(headersList), forwardedOriginUrl(headersList)]),
   );
@@ -851,19 +842,11 @@ export function isTransientRefreshError(error: unknown): boolean {
 }
 
 export async function getSessionFromCookie(request?: NextRequest) {
-  const cookieName = WORKOS_COOKIE_NAME || 'wos-session';
-  let cookie;
+  const sealedSession = readSessionCookie(request ? request.cookies : await cookies());
 
-  if (request) {
-    cookie = request.cookies.get(cookieName);
-  } else {
-    const nextCookies = await cookies();
-    cookie = nextCookies.get(cookieName);
-  }
-
-  if (cookie) {
+  if (sealedSession !== undefined) {
     return reviveUserTimestamps(
-      await unsealData<Session>(cookie.value, {
+      await unsealData<Session>(sealedSession, {
         password: WORKOS_COOKIE_PASSWORD,
       }),
     );
@@ -980,10 +963,8 @@ export async function setSessionCookie(
   sessionOrResponse: Session | AuthenticationResponse,
   originUrls: OriginUrls,
 ): Promise<void> {
-  const cookieName = WORKOS_COOKIE_NAME || 'wos-session';
   const encryptedSession = await encryptSession(sessionOrResponse);
-  const nextCookies = await cookies();
-  nextCookies.set(cookieName, encryptedSession, getCookieOptions(originUrls));
+  setSessionCookies(await cookies(), encryptedSession, getCookieOptions(originUrls));
 }
 
 export { encryptSession, refreshSession, updateSession, updateSessionMiddleware, withAuth };
