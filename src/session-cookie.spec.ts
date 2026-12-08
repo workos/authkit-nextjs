@@ -35,14 +35,14 @@ describe('session-cookie.ts', () => {
   describe('readSessionCookie', () => {
     it.each<{ case: string; cookies: Record<string, string>; expected: string | undefined }>([
       { case: 'no session cookie', cookies: {}, expected: undefined },
-      { case: 'a whole cookie', cookies: { 'wos-session': small }, expected: small },
+      { case: 'an unchunked cookie', cookies: { 'wos-session': small }, expected: small },
       {
         case: 'numbered chunks, in order',
         cookies: { 'wos-session.1': 'second', 'wos-session.0': 'first' },
         expected: 'firstsecond',
       },
       {
-        case: 'the whole cookie over leftover chunks',
+        case: 'the unchunked cookie over leftover chunks',
         cookies: { 'wos-session': small, 'wos-session.0': 'stale' },
         expected: small,
       },
@@ -57,7 +57,7 @@ describe('session-cookie.ts', () => {
   });
 
   describe('getSessionCookieNames', () => {
-    it('lists the whole cookie and numbered chunks, ignoring other cookies', () => {
+    it('lists the unchunked cookie and numbered chunks, ignoring other cookies', () => {
       const store = createCookieStore({
         'wos-session.0': 'x',
         'wos-session.12': 'x',
@@ -90,7 +90,7 @@ describe('session-cookie.ts', () => {
         },
       },
       {
-        case: 'a session that grew into chunks, expiring the whole cookie',
+        case: 'a session that grew into chunks, expiring the unchunked cookie',
         before: { 'wos-session': small },
         sealed: large,
         after: {
@@ -140,7 +140,7 @@ describe('session-cookie.ts', () => {
   });
 
   describe('appendSessionCookieHeaders', () => {
-    it('writes chunks and expires the leftover whole cookie as Set-Cookie headers', () => {
+    it('writes chunks and expires the leftover unchunked cookie as Set-Cookie headers', () => {
       const headers = new Headers();
 
       appendSessionCookieHeaders(headers, createCookieStore({ 'wos-session': small }), large, options);

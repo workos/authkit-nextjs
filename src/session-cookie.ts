@@ -33,7 +33,7 @@ function getChunkName(index: number): string {
 }
 
 /**
- * The whole session cookie's name, plus every numbered chunk the browser sent. The whole
+ * The unchunked session cookie's name, plus every numbered chunk the browser sent. The unchunked
  * cookie is always included, so clearing by this list also clears a cookie the request
  * did not carry.
  */
@@ -49,12 +49,12 @@ export function getSessionCookieNames(cookies: CookieReader): string[] {
 
 /**
  * Reads the sealed session, whether it was written as one cookie or as numbered chunks.
- * The whole cookie wins when both are present.
+ * The unchunked cookie wins when both are present.
  */
 export function readSessionCookie(cookies: CookieReader): string | undefined {
-  const whole = cookies.get(getSessionCookieName());
-  if (whole) {
-    return whole.value;
+  const unchunkedCookie = cookies.get(getSessionCookieName());
+  if (unchunkedCookie) {
+    return unchunkedCookie.value;
   }
 
   const chunks: string[] = [];
