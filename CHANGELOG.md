@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.6.5](https://github.com/workos/authkit-nextjs/compare/v4.6.4...v4.6.5) (2026-12-08)
+
+
+### Bug Fixes
+
+* accept any JWT algorithm the JWKS can verify ([#536](https://github.com/workos/authkit-nextjs/issues/536)) ([9182466](https://github.com/workos/authkit-nextjs/commit/91824667ca64246374fd1defed3e46c6806d849e))
+* decode JWT claims as UTF-8 in useTokenClaims ([#528](https://github.com/workos/authkit-nextjs/issues/528)) ([eef4862](https://github.com/workos/authkit-nextjs/commit/eef486205d40b36b7de664c77a8bec81b17bd700))
+
 ## [4.6.4](https://github.com/workos/authkit-nextjs/compare/v4.6.3...v4.6.4) (2026-11-30)
 
 
