@@ -18,7 +18,7 @@ type CookieReader = Pick<CookieStore, 'get' | 'getAll'>;
 
 type CookieWriter = Pick<CookieStore, 'get' | 'getAll' | 'set'>;
 
-interface SessionCookieWrite {
+interface SessionCookie {
   name: string;
   value: string;
   expired: boolean;
@@ -75,8 +75,8 @@ export function readSessionCookie(cookies: CookieReader): string | undefined {
  * expired, so a session never reads back as a mix of old and new pieces. An empty
  * `sealedSession` expires them all.
  */
-function getSessionCookieWrites(cookies: CookieReader, sealedSession: string): SessionCookieWrite[] {
-  const writes: SessionCookieWrite[] = (() => {
+function getSessionCookiesToSet(cookies: CookieReader, sealedSession: string): SessionCookie[] {
+  const sessionCookies: SessionCookie[] = (() => {
     if (sealedSession === '') {
       return [];
     }
@@ -91,12 +91,12 @@ function getSessionCookieWrites(cookies: CookieReader, sealedSession: string): S
     }));
   })();
 
-  const written = new Set(writes.map((write) => write.name));
+  const setNames = new Set(sessionCookies.map((sessionCookie) => sessionCookie.name));
   const expiries = getSessionCookieNames(cookies)
-    .filter((name) => !written.has(name))
+    .filter((name) => !setNames.has(name))
     .map((name) => ({ name, value: '', expired: true }));
 
-  return [...writes, ...expiries];
+  return [...sessionCookies, ...expiries];
 }
 
 /** Appends `Set-Cookie` headers that store `sealedSession` (or clear it, when empty). */
@@ -106,17 +106,21 @@ export function appendSessionCookieHeaders(
   sealedSession: string,
   options: CookieOptions,
 ): void {
-  for (const write of getSessionCookieWrites(cookies, sealedSession)) {
+  for (const sessionCookie of getSessionCookiesToSet(cookies, sealedSession)) {
     headers.append(
       'Set-Cookie',
-      serializeCookie(write.name, write.value, write.expired ? { ...options, maxAge: 0 } : options),
+      serializeCookie(
+        sessionCookie.name,
+        sessionCookie.value,
+        sessionCookie.expired ? { ...options, maxAge: 0 } : options,
+      ),
     );
   }
 }
 
 /** Stores `sealedSession` (or clears it, when empty) through Next's `cookies()` store. */
 export function setSessionCookies(cookies: CookieWriter, sealedSession: string, options: CookieOptions): void {
-  for (const write of getSessionCookieWrites(cookies, sealedSession)) {
-    cookies.set(write.name, write.value, write.expired ? { ...options, maxAge: 0 } : options);
+  for (const sessionCookie of getSessionCookiesToSet(cookies, sealedSession)) {
+    cookies.set(sessionCookie.name, sessionCookie.value, sessionCookie.expired ? { ...options, maxAge: 0 } : options);
   }
 }
