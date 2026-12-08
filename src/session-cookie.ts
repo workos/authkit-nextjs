@@ -1,3 +1,4 @@
+import type { cookies } from 'next/headers';
 import { serializeCookie } from './cookie.js';
 import { WORKOS_COOKIE_NAME } from './env-variables.js';
 import { CookieOptions } from './interfaces.js';
@@ -10,14 +11,12 @@ import { CookieOptions } from './interfaces.js';
  */
 const MAX_CHUNK_LENGTH = 3800;
 
-interface CookieReader {
-  get(name: string): { value: string } | undefined;
-  getAll(): Array<{ name: string }>;
-}
+type CookieStore = Awaited<ReturnType<typeof cookies>>;
 
-interface CookieWriter extends CookieReader {
-  set(name: string, value: string, options: CookieOptions): unknown;
-}
+/** Satisfied by both `await cookies()` and middleware's `request.cookies`. */
+type CookieReader = Pick<CookieStore, 'get' | 'getAll'>;
+
+type CookieWriter = Pick<CookieStore, 'get' | 'getAll' | 'set'>;
 
 interface SessionCookieWrite {
   name: string;

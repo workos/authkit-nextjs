@@ -1,3 +1,4 @@
+import { NextResponse } from 'next/server';
 import { getCookieOptions } from './cookie.js';
 import {
   appendSessionCookieHeaders,
@@ -8,12 +9,15 @@ import {
 
 function createCookieStore(initial: Record<string, string> = {}) {
   const jar = new Map(Object.entries(initial));
+  // Next's `set` returns the response's cookies; nothing here reads them.
+  const responseCookies = NextResponse.next().cookies;
   const set = vi.fn((name: string, value: string, options: { maxAge: number }) => {
     if (options.maxAge === 0) {
       jar.delete(name);
     } else {
       jar.set(name, value);
     }
+    return responseCookies;
   });
   return {
     get: (name: string) => (jar.has(name) ? { name, value: jar.get(name)! } : undefined),
