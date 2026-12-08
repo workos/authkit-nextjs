@@ -65,12 +65,13 @@ describe('JWT algorithm verification against mixed JWKS', () => {
       jwk: { ...(await exportJWK(rsaNoAlg.publicKey)), kid: 'kid-rsa-no-alg', use: 'sig' },
     };
 
-    try {
+    // WebCrypto has ML-DSA from Node 24.7.0. Gate on the version rather than catching, so a setup failure on a
+    // runtime that should support ML-DSA fails the suite instead of silently skipping the test.
+    const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
+    if (nodeMajor > 24 || (nodeMajor === 24 && nodeMinor >= 7)) {
       const mlDsa = await generateKeyPair('ML-DSA-65');
       const jwk: JWK = { ...(await exportJWK(mlDsa.publicKey)), kid: 'kid-ml-dsa-65', alg: 'ML-DSA-65', use: 'sig' };
       mlDsaKey = { alg: 'ML-DSA-65', kid: 'kid-ml-dsa-65', privateKey: mlDsa.privateKey, jwk };
-    } catch {
-      // This runtime's WebCrypto has no ML-DSA (Node 22).
     }
 
     const rs256OnlyKeys: JWK[] = [entries.get('RS256')!.jwk];
