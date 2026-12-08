@@ -847,6 +847,44 @@ describe('session.ts', () => {
       expect(console.log).toHaveBeenCalledWith('Failed to refresh. Deleting cookie.', terminalError);
     });
 
+    it('should expire every chunk of a chunked session for a terminal refresh failure', async () => {
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      mockExpiredAccessToken();
+      vi.spyOn(workos.userManagement, 'authenticateWithRefreshToken').mockRejectedValue(
+        Object.assign(new Error('invalid_grant'), { status: 400 }),
+      );
+      const sealedSession = await sealData(
+        {
+          ...mockSession,
+          accessToken: await generateTestToken({}, true),
+          user: { ...mockSession.user, firstName: 'x'.repeat(5000) },
+        },
+        { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+      );
+      const chunks = sealedSession.match(/.{1,3800}/g) ?? [];
+      const request = new NextRequest(new URL('http://example.com'));
+      chunks.forEach((chunk, index) => request.cookies.set(`wos-session.${index}`, chunk));
+
+      const response = await updateSessionMiddleware(
+        request,
+        false,
+        {
+          enabled: false,
+          unauthenticatedPaths: [],
+        },
+        process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI as string,
+        [],
+      );
+
+      expect(
+        response.headers
+          .getSetCookie()
+          .filter((cookie) => cookie.startsWith('wos-session'))
+          .map((cookie) => cookie.slice(0, cookie.indexOf(';')))
+          .sort(),
+      ).toEqual([...chunks.map((_, index) => `wos-session.${index}=`), 'wos-session='].sort());
+    });
+
     describe('middleware auth', () => {
       it('should redirect unauthenticated users on protected routes', async () => {
         vi.spyOn(console, 'log').mockImplementation(() => {});
