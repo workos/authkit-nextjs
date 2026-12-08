@@ -130,6 +130,18 @@ describe('session-cookie.ts', () => {
       expect(readSessionCookie(store)).toBe(sealed === '' ? undefined : sealed);
     });
 
+    it.each<{ case: string; sealed: string; expected: string | undefined }>([
+      { case: 'the new chunks', sealed: large, expected: large },
+      { case: 'nothing, once cleared', sealed: '', expected: undefined },
+    ])("reads back $case in the same request, through Next's own cookie store", ({ sealed, expected }) => {
+      const responseCookies = NextResponse.next().cookies;
+      responseCookies.set('wos-session', small);
+
+      setSessionCookies(responseCookies, sealed, options);
+
+      expect(readSessionCookie(responseCookies)).toBe(expected);
+    });
+
     it('keeps every chunk within the browser cookie size limit', () => {
       const store = createCookieStore();
 
@@ -140,6 +152,16 @@ describe('session-cookie.ts', () => {
   });
 
   describe('appendSessionCookieHeaders', () => {
+    it('expires chunks set earlier on the same response when the session is cleared', () => {
+      const headers = new Headers();
+      appendSessionCookieHeaders(headers, createCookieStore(), large, options);
+
+      appendSessionCookieHeaders(headers, createCookieStore(), '', options);
+
+      const lastHeaderByName = new Map(headers.getSetCookie().map((header) => [header.split('=')[0], header]));
+      expect([...lastHeaderByName].filter(([, header]) => !header.includes('Max-Age=0'))).toEqual([]);
+    });
+
     it('writes chunks and expires the leftover unchunked cookie as Set-Cookie headers', () => {
       const headers = new Headers();
 
