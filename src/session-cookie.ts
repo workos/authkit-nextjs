@@ -105,6 +105,11 @@ function getSessionCookiesToSet(existingNames: string[], sealedSession: string):
   return [...sessionCookies, ...expiries];
 }
 
+/** The names of the cookies that store `sealedSession`. */
+export function getCookieNamesForSession(sealedSession: string): string[] {
+  return getSessionCookiesToSet([], sealedSession).map((sessionCookie) => sessionCookie.name);
+}
+
 /** Appends `Set-Cookie` headers that store `sealedSession` (or clear it, when empty). */
 export function appendSessionCookieHeaders(
   headers: Headers,

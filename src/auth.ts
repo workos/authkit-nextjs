@@ -8,8 +8,8 @@ import { forwardedOriginUrl, getCookieOptions, getPKCECookieOptions, originUrlsF
 import { getAuthorizationUrl } from './get-authorization-url.js';
 import type { AccessToken, GetAuthURLOptions, SwitchToOrganizationOptions, UserInfo } from './interfaces.js';
 import { PKCE_COOKIE_NAME, setPKCECookie } from './pkce.js';
-import { getSessionCookieNames } from './session-cookie.js';
-import { getSessionFromCookie, refreshSession, withAuth } from './session.js';
+import { getCookieNamesForSession, getSessionCookieNames } from './session-cookie.js';
+import { getSessionFromCookie, refreshSession, sessionHeaderName, withAuth } from './session.js';
 import { getWorkOS } from './workos.js';
 
 /**
@@ -91,7 +91,14 @@ export async function signOut({ returnTo }: { returnTo?: string } = {}) {
     const headersList = await headers();
     const originUrls = [...originUrlsFromHeaders(headersList), forwardedOriginUrl(headersList)];
     const { domain, path, sameSite, secure } = getCookieOptions(originUrls);
-    for (const cookieName of getSessionCookieNames(nextCookies)) {
+    // The middleware may have refreshed the session on this request into cookies the
+    // request did not carry, so the cookie store cannot list them.
+    const refreshedSession = headersList.get(sessionHeaderName);
+    const sessionCookieNames = new Set([
+      ...getSessionCookieNames(nextCookies),
+      ...(refreshedSession ? getCookieNamesForSession(refreshedSession) : []),
+    ]);
+    for (const cookieName of sessionCookieNames) {
       try {
         nextCookies.delete({ name: cookieName, domain, path, sameSite, secure });
       } catch {

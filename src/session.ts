@@ -33,7 +33,7 @@ import { handleAuthkitHeaders } from './middleware-helpers.js';
 import { appendSessionCookieHeaders, readSessionCookie, setSessionCookies } from './session-cookie.js';
 import { evaluateRecentAuth, lazy, setCachePreventionHeaders } from './utils.js';
 
-const sessionHeaderName = 'x-workos-session';
+export const sessionHeaderName = 'x-workos-session';
 const middlewareHeaderName = 'x-workos-middleware';
 const signUpPathsHeaderName = 'x-sign-up-paths';
 const jwtCookieName = 'workos-access-token';
