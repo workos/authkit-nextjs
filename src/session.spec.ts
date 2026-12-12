@@ -38,6 +38,7 @@ vi.mock('jose', async () => {
   return {
     jwtVerify: vi.fn(),
     createRemoteJWKSet: vi.fn(),
+    customFetch: actual.customFetch,
     SignJWT: actual.SignJWT,
     decodeJwt: actual.decodeJwt,
     errors: actual.errors,
@@ -570,6 +571,25 @@ describe('session.ts', () => {
       expect(result.session.user).toBeNull();
       expect(result.authorizationUrl).toBeDefined();
       expect(result.headers.getSetCookie().some((cookie) => cookie.startsWith('wos-session=;'))).toBe(false);
+    });
+
+    it('should treat an algorithm the runtime cannot verify as an invalid token, not an outage', async () => {
+      mockSession.accessToken = await generateTestToken();
+      // What Node 22 WebCrypto throws for an ML-DSA token.
+      (jwtVerify as Mock).mockRejectedValue(new DOMException('Unrecognized algorithm name', 'NotSupportedError'));
+
+      const refreshSpy = vi.spyOn(workos.userManagement, 'authenticateWithRefreshToken');
+      const request = new NextRequest(new URL('http://example.com'));
+      request.cookies.set(
+        'wos-session',
+        await sealData(mockSession, { password: process.env.WORKOS_COOKIE_PASSWORD as string }),
+      );
+
+      const result = await updateSession(request);
+
+      expect(refreshSpy).not.toHaveBeenCalled();
+      expect(result.session.user).toBeNull();
+      expect(result.headers.getSetCookie().some((cookie) => cookie.startsWith('wos-session=;'))).toBe(true);
     });
 
     it('should refresh the session when the access token is expired', async () => {

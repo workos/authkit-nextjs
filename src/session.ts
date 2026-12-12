@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { sealData, unsealData } from 'iron-session';
-import { JWTPayload, createRemoteJWKSet, decodeJwt, errors, jwtVerify } from 'jose';
+import { JWTPayload, createRemoteJWKSet, customFetch, decodeJwt, errors, jwtVerify } from 'jose';
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { NextRequest } from 'next/server';
@@ -44,7 +44,13 @@ const middlewareHeaderName = 'x-workos-middleware';
 const signUpPathsHeaderName = 'x-sign-up-paths';
 const jwtCookieName = 'workos-access-token';
 
-const JWKS = lazy(() => createRemoteJWKSet(new URL(getWorkOS().userManagement.getJwksUrl(WORKOS_CLIENT_ID))));
+const JWKS = lazy(() =>
+  createRemoteJWKSet(new URL(getWorkOS().userManagement.getJwksUrl(WORKOS_CLIENT_ID)), {
+    // jose downloads the JWKS with the global fetch, which Next 13/14 caches by default. A cached JWKS would hide
+    // rotated keys, so opt out with `revalidate: 0`. Other runtimes ignore the `next` field.
+    [customFetch]: (url: string, init: RequestInit) => fetch(url, { ...init, next: { revalidate: 0 } } as RequestInit),
+  }),
+);
 
 type AccessTokenVerificationFailure = 'expired' | 'invalid' | 'unavailable';
 type AccessTokenVerification = { status: 'valid' } | { status: AccessTokenVerificationFailure; cause: unknown };
@@ -749,8 +755,14 @@ async function verifyAccessToken(accessToken: string): Promise<AccessTokenVerifi
       );
     }
 
-    // Only a jose token error proves the token is bad. Anything else (a fetch TypeError on edge,
-    // ECONNREFUSED/ENOTFOUND from node:https on Node) or a JWKS download error is an outage.
+    // WebCrypto throws NotSupportedError when this runtime can't verify the token's algorithm (ML-DSA on Node 22).
+    // Retrying won't help, so it's a bad token for this deployment, not a JWKS outage.
+    if (cause instanceof Error && cause.name === 'NotSupportedError') {
+      return { status: 'invalid', cause };
+    }
+
+    // Only a jose token error proves the token is bad. Anything else (a network error from fetch, such as
+    // `TypeError: fetch failed` with an ECONNREFUSED/ENOTFOUND cause) or a JWKS download error is an outage.
     if (cause instanceof errors.JOSEError && !JWKS_UNAVAILABLE_ERROR_CODES.has(cause.code)) {
       return { status: 'invalid', cause };
     }
