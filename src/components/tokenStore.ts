@@ -58,12 +58,17 @@ export class TokenStore {
   private refreshTimeout: ReturnType<typeof setTimeout> | undefined;
   private fastCookieConsumed = false;
   /**
-   * How far the local clock runs behind the server, in seconds (#470), learned from
-   * the `iat` of the newest token seen. `iat` is the server's clock at mint time, so
-   * `iat - localNow` never overstates the gap. It rides on the wall clock, so it
-   * survives device sleep, and the next newer token re-measures it, so a device
-   * clock corrected by NTP costs at most one extra refresh. Older tokens are ignored.
+   * Server time is estimated from token `iat` claims (#470), the server's clock at
+   * mint time, two ways, taking the later:
+   * - `monotonicFloor`: the highest `iat - performance.now()`. The monotonic clock
+   *   ignores wall-clock changes and only undercounts (it can pause in sleep), so
+   *   this never overstates server time, whatever the wall clock does or however
+   *   late a token arrives.
+   * - `clockSkewSeconds`: `iat - Date.now()` from the newest token. It rides the wall
+   *   clock, so it covers time asleep; once NTP corrects the device clock, the next
+   *   newer token re-measures it (at most one extra refresh).
    */
+  private monotonicFloor: number | null = null;
   private clockSkewSeconds = 0;
   private newestIat: number | null = null;
 
@@ -103,6 +108,8 @@ export class TokenStore {
     try {
       const { payload } = decodeJwt(token);
       if (typeof payload.iat !== 'number') return;
+      const floor = payload.iat - performance.now() / 1000;
+      this.monotonicFloor = this.monotonicFloor === null ? floor : Math.max(this.monotonicFloor, floor);
       if (this.newestIat !== null && payload.iat < this.newestIat) return;
       this.newestIat = payload.iat;
       this.clockSkewSeconds = Math.max(0, payload.iat - Date.now() / 1000);
@@ -235,7 +242,10 @@ export class TokenStore {
 
     try {
       const { payload } = decodeJwt(token);
-      const now = Math.floor(Date.now() / 1000 + this.clockSkewSeconds);
+      const wallEstimate = Date.now() / 1000 + this.clockSkewSeconds;
+      const monotonicEstimate =
+        this.monotonicFloor === null ? wallEstimate : this.monotonicFloor + performance.now() / 1000;
+      const now = Math.floor(Math.max(wallEstimate, monotonicEstimate));
 
       if (typeof payload.exp !== 'number') {
         return null;
@@ -441,6 +451,7 @@ export class TokenStore {
     this.state = { token: undefined, loading: false, error: null };
     this.refreshPromise = null;
     this.fastCookieConsumed = false;
+    this.monotonicFloor = null;
     this.clockSkewSeconds = 0;
     this.newestIat = null;
     if (this.refreshTimeout) {

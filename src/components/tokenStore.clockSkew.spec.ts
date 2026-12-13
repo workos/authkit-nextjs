@@ -156,6 +156,44 @@ describe('tokenStore clock skew (#470)', () => {
     await expect(store.getAccessToken()).resolves.toBe(second);
   });
 
+  it('keeps the correction when the wall clock moves backward', async () => {
+    let mono = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => mono * 1000);
+    const SKEW = 600;
+    const first = jwt({ iat: CLIENT_NOW + SKEW, exp: CLIENT_NOW + SKEW + TOKEN_LIFETIME });
+    mockRefreshAccessTokenAction.mockResolvedValueOnce({ accessToken: first });
+    await store.refreshToken();
+    vi.clearAllTimers();
+
+    // 400s pass, then the wall clock is set back 600s. Server time is now CLIENT_NOW + 1000.
+    mono = 400;
+    vi.setSystemTime((CLIENT_NOW - 200) * 1000);
+
+    expect(store.parseToken(first)?.isExpiring).toBe(true);
+  });
+
+  it('keeps an accurate correction when a later token arrives late', async () => {
+    let mono = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => mono * 1000);
+    const SKEW = 600;
+    const first = jwt({ iat: CLIENT_NOW + SKEW, exp: CLIENT_NOW + SKEW + TOKEN_LIFETIME });
+    mockRefreshAccessTokenAction.mockResolvedValueOnce({ accessToken: first });
+    await store.refreshToken();
+
+    // 200s later a token minted 120s ago arrives (server time is CLIENT_NOW + 800).
+    mono = 200;
+    vi.setSystemTime((CLIENT_NOW + 200) * 1000);
+    const late = jwt({ iat: CLIENT_NOW + 680, exp: CLIENT_NOW + 680 + TOKEN_LIFETIME });
+    mockRefreshAccessTokenAction.mockResolvedValueOnce({ accessToken: late });
+    await store.refreshToken();
+    vi.clearAllTimers();
+
+    // 150s on, server time is CLIENT_NOW + 950: within 30s of the late token's expiry.
+    mono = 350;
+    vi.setSystemTime((CLIENT_NOW + 350) * 1000);
+    expect(store.parseToken(late)?.isExpiring).toBe(true);
+  });
+
   it('keeps a learned correction when an older token is seen later', async () => {
     const SKEW = 600;
     const fresh = jwt({ iat: CLIENT_NOW + SKEW, exp: CLIENT_NOW + SKEW + TOKEN_LIFETIME });
