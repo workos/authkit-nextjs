@@ -719,7 +719,7 @@ export const { GET, POST } = handleAccessToken();
 
 `useAccessToken` then uses `fetch` against that route, which updates the session cookie without touching the router cache.
 POST accepts only same-origin requests: cross-site requests get a 403 based on `Sec-Fetch-Site` or `Origin`, so call the endpoint from your own app's pages.
-A rejected refresh grant returns a 401. If checking the current session again finds no fresh token, automatic retries stop until the session changes.
+A rejected refresh grant returns a 401. If a recheck finds no fresh token for the same session, AuthKit clears the cached token and stops automatic retries. Once the old token expires and the tab is visible, the provider calls `onSessionExpired` or reloads the page by default. A missing or different session needs no expiry wait.
 
 For this route's POST, use `authkit()` with `skipSessionRefresh` in your proxy so only the route handler rotates the session. Keep the path in your proxy matcher and let GET use the usual proxy behavior:
 
