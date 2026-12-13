@@ -719,6 +719,7 @@ export const { GET, POST } = handleAccessToken();
 
 `useAccessToken` then uses `fetch` against that route, which updates the session cookie without touching the router cache.
 POST accepts only same-origin requests: cross-site requests get a 403 based on `Sec-Fetch-Site` or `Origin`, so call the endpoint from your own app's pages.
+A rejected refresh grant returns a 401. If checking the current session again finds no fresh token, automatic retries stop until the session changes.
 
 ##### Security Considerations
 
