@@ -9,8 +9,13 @@ function unwrapRefreshResult(result: RefreshAccessTokenActionResult): string | u
   return result.accessToken;
 }
 
+class SessionExpiredError extends Error {}
+
 async function requestAccessTokenEndpoint(endpoint: string, method: 'GET' | 'POST'): Promise<string | undefined> {
   const response = await fetch(endpoint, { method, cache: 'no-store', credentials: 'same-origin' });
+  if (method === 'POST' && response.status === 401) {
+    throw new SessionExpiredError('Session expired');
+  }
   // Non-JSON (e.g. an HTML sign-in page after a redirect) is an error, so the stale token is kept and retried.
   const body: Partial<RefreshAccessTokenActionResult> | null = await response.json().catch(() => null);
   if (!response.ok || !body || body.error) {
@@ -65,6 +70,7 @@ export class TokenStore {
   private listeners = new Set<() => void>();
   private refreshPromise: Promise<string | undefined> | null = null;
   private sessionGeneration = 0;
+  private sessionExpired = false;
   private refreshTimeout: ReturnType<typeof setTimeout> | undefined;
   private fastCookieConsumed = false;
   private accessTokenEndpoint: string | undefined;
@@ -81,8 +87,21 @@ export class TokenStore {
   }
 
   private async fetchRefreshedAccessToken(): Promise<string | undefined> {
-    if (!this.accessTokenEndpoint) return unwrapRefreshResult(await refreshAccessTokenAction());
-    return requestAccessTokenEndpoint(this.accessTokenEndpoint, 'POST');
+    const endpoint = this.accessTokenEndpoint;
+    if (!endpoint) return unwrapRefreshResult(await refreshAccessTokenAction());
+
+    const generation = this.sessionGeneration;
+    const previousToken = this.state.token;
+    try {
+      return await requestAccessTokenEndpoint(endpoint, 'POST');
+    } catch (error) {
+      if (!(error instanceof SessionExpiredError) || generation !== this.sessionGeneration) throw error;
+
+      // A new request can see a session cookie another tab rotated while the POST was in flight.
+      const token = await requestAccessTokenEndpoint(endpoint, 'GET').catch(() => undefined);
+      if (token && token !== previousToken && !this.parseToken(token)?.isExpiring) return token;
+      throw error;
+    }
   }
 
   subscribe = (listener: () => void) => {
@@ -126,6 +145,8 @@ export class TokenStore {
       clearTimeout(this.refreshTimeout);
       this.refreshTimeout = undefined;
     }
+
+    if (this.sessionExpired) return;
 
     const delay =
       typeof timeUntilExpiry === 'undefined'
@@ -283,6 +304,7 @@ export class TokenStore {
   private invalidateSession() {
     // Session changes detach pending reads, which may still finish on either transport.
     this.sessionGeneration++;
+    this.sessionExpired = false;
     this.refreshPromise = null;
     if (this.refreshTimeout) {
       clearTimeout(this.refreshTimeout);
@@ -357,6 +379,7 @@ export class TokenStore {
   }
 
   private async refreshTokenSilently(): Promise<string | undefined> {
+    if (this.sessionExpired) return undefined;
     return this._refreshToken(true);
   }
 
@@ -420,6 +443,7 @@ export class TokenStore {
         }
 
         if (!isCurrentSession()) return undefined;
+        if (token) this.sessionExpired = false;
 
         // Only update state if token actually changed or if loading was true
         if (token !== previousToken || !silent) {
@@ -440,14 +464,15 @@ export class TokenStore {
         return token;
       } catch (error) {
         if (!isCurrentSession()) return undefined;
-        // Don't clear the token immediately - keep the stale one while retrying
+        if (error instanceof SessionExpiredError) this.sessionExpired = true;
+        // Keep the stale token even when the refresh fails.
         this.setState({
           loading: false,
           error: error instanceof Error ? error : new Error(String(error)),
         });
 
         if (!isCurrentSession()) return undefined;
-        // Schedule a retry after delay
+        // Replace the refresh timer with a retry unless the session was rejected.
         this.scheduleRefresh();
 
         throw error;

@@ -1,4 +1,5 @@
 import { handleAccessToken } from './access-token-route.js';
+import { TokenRefreshError } from './errors.js';
 import { refreshSession, withAuth } from './session.js';
 
 vi.mock('./session.js', () => ({
@@ -88,9 +89,32 @@ describe('handleAccessToken', () => {
     expect(refreshSession).toHaveBeenCalledOnce();
   });
 
+  it('POST returns 401 when the refresh grant is rejected', async () => {
+    vi.mocked(refreshSession).mockRejectedValue(new TokenRefreshError('invalid_grant: secret detail'));
+
+    const response = await POST(new Request(endpoint, { method: 'POST' }));
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'Session expired' });
+  });
+
+  it('POST returns 500 when the refresh fails transiently', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(refreshSession).mockRejectedValue(
+      new TokenRefreshError('outage detail', undefined, { isTransient: true }),
+    );
+
+    const response = await POST(new Request(endpoint, { method: 'POST' }));
+
+    expect(response.status).toBe(500);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'Failed to refresh access token' });
+  });
+
   it('POST returns a generic error when the refresh fails', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.mocked(refreshSession).mockRejectedValue(new Error('invalid_grant: secret detail'));
+    vi.mocked(refreshSession).mockRejectedValue(new Error('unexpected refresh failure: secret detail'));
     const request = new Request(endpoint, { method: 'POST', headers: { 'Sec-Fetch-Site': 'none' } });
 
     const response = await POST(request);

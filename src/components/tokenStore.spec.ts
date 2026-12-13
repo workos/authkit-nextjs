@@ -409,6 +409,65 @@ describe('tokenStore', () => {
       expect(tokenStore.getSnapshot().token).toBe(newToken);
     });
 
+    it('stops automatic retries after a rejected grant and an unchanged session', async () => {
+      const stale = jwt(now() + 90);
+      fetchMock
+        .mockResolvedValueOnce(respond(200, { accessToken: stale }))
+        .mockResolvedValueOnce(respond(401, { error: 'Session expired' }))
+        .mockResolvedValueOnce(respond(200, { accessToken: stale }));
+
+      await expect(tokenStore.getAccessTokenSilently()).resolves.toBe(stale);
+      await expect(tokenStore.refreshToken()).rejects.toThrow('Session expired');
+      expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST', 'GET']);
+      expect(tokenStore.getSnapshot().token).toBe(stale);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(360_000);
+      await expect(tokenStore.getAccessTokenSilently()).resolves.toBeUndefined();
+      await expect(tokenStore.getAccessToken()).resolves.toBeUndefined();
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(tokenStore.getSnapshot().error?.message).toBe('Session expired');
+
+      const fresh = jwt(now() + 3600);
+      fetchMock.mockResolvedValueOnce(respond(200, { accessToken: fresh }));
+      await expect(tokenStore.refreshToken()).resolves.toBe(fresh);
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/auth/access-token', expect.objectContaining({ method: 'POST' }));
+      expect(vi.getTimerCount()).toBe(1);
+    });
+
+    it('recovers the current session after another tab rotates the cookie', async () => {
+      const initial = jwt(now() + 90);
+      const rotated = jwt(now() + 3600);
+      fetchMock
+        .mockResolvedValueOnce(respond(200, { accessToken: initial }))
+        .mockResolvedValueOnce(respond(401, { error: 'Session expired' }))
+        .mockResolvedValueOnce(respond(200, { accessToken: rotated }));
+
+      await expect(tokenStore.getAccessTokenSilently()).resolves.toBe(initial);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST', 'GET']);
+      expect(tokenStore.getSnapshot()).toMatchObject({ token: rotated, error: null });
+      expect(vi.getTimerCount()).toBe(1);
+    });
+
+    it('continues to retry POST after a transient endpoint error', async () => {
+      const initial = jwt(now() + 90);
+      const fresh = jwt(now() + 3600);
+      fetchMock
+        .mockResolvedValueOnce(respond(200, { accessToken: initial }))
+        .mockResolvedValueOnce(respond(500, { error: 'Failed to refresh access token' }))
+        .mockResolvedValueOnce(respond(200, { accessToken: fresh }));
+
+      await tokenStore.getAccessTokenSilently();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(tokenStore.getSnapshot().token).toBe(initial);
+
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST', 'POST']);
+      expect(tokenStore.getSnapshot()).toMatchObject({ token: fresh, error: null });
+    });
+
     it('surfaces endpoint errors and keeps the stale token', async () => {
       const token = jwt(now() + 3600);
       fetchMock

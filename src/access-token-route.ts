@@ -1,3 +1,4 @@
+import { TokenRefreshError } from './errors.js';
 import { refreshSession, withAuth } from './session.js';
 
 const noStore = { 'Cache-Control': 'no-store' };
@@ -57,6 +58,10 @@ export function handleAccessToken(): { GET: () => Promise<Response>; POST: (requ
         const { accessToken } = await refreshSession();
         return Response.json({ accessToken }, { headers: noStore });
       } catch (error) {
+        if (error instanceof TokenRefreshError && !error.isTransient) {
+          return Response.json({ error: 'Session expired' }, { status: 401, headers: noStore });
+        }
+
         console.warn('Failed to refresh access token:', error instanceof Error ? error.message : String(error));
         return Response.json(
           { accessToken: undefined, error: 'Failed to refresh access token' },
