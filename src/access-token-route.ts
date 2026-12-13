@@ -3,6 +3,22 @@ import { refreshSession, withAuth } from './session.js';
 
 const noStore = { 'Cache-Control': 'no-store' };
 
+type AccessTokenRouteOptions = {
+  onRefreshError?: (error: unknown) => void | Promise<void>;
+};
+
+async function reportRefreshError(error: unknown, onRefreshError: AccessTokenRouteOptions['onRefreshError']) {
+  if (onRefreshError) {
+    try {
+      await onRefreshError(error);
+      return;
+    } catch {
+      // A logger failure must not change or disclose details in the response.
+    }
+  }
+  console.warn('Failed to refresh access token');
+}
+
 function isSameOrigin(request: Request): boolean {
   const { headers } = request;
   const fetchSite = headers.get('Sec-Fetch-Site');
@@ -41,7 +57,10 @@ function isSameOrigin(request: Request): boolean {
  * export const { GET, POST } = handleAccessToken();
  * ```
  */
-export function handleAccessToken(): { GET: () => Promise<Response>; POST: (request: Request) => Promise<Response> } {
+export function handleAccessToken({ onRefreshError }: AccessTokenRouteOptions = {}): {
+  GET: () => Promise<Response>;
+  POST: (request: Request) => Promise<Response>;
+} {
   return {
     // Same as getAccessTokenAction.
     GET: async () => {
@@ -58,11 +77,11 @@ export function handleAccessToken(): { GET: () => Promise<Response>; POST: (requ
         const { accessToken } = await refreshSession();
         return Response.json({ accessToken }, { headers: noStore });
       } catch (error) {
+        await reportRefreshError(error, onRefreshError);
         if (error instanceof TokenRefreshError && !error.isTransient) {
           return Response.json({ error: 'Session expired' }, { status: 401, headers: noStore });
         }
 
-        console.warn('Failed to refresh access token:', error instanceof Error ? error.message : String(error));
         return Response.json(
           { accessToken: undefined, error: 'Failed to refresh access token' },
           { status: 500, headers: noStore },

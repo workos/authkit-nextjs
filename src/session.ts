@@ -242,7 +242,7 @@ async function updateSession(
   // the browser-facing redirect URI and forwarded protocol also count toward Secure.
   const originUrls = [request.url, options.redirectUri, forwardedOriginUrl(request.headers)];
 
-  if (!session) {
+  if (!session?.accessToken) {
     if (options.debug) {
       console.log('No session found from cookie');
     }
@@ -322,7 +322,7 @@ async function updateSession(
     };
   };
 
-  if (hasValidSession && !isExpiring) {
+  if (hasValidSession && (!isExpiring || options.skipSessionRefresh)) {
     return respondWithCurrentToken();
   }
 
@@ -356,6 +356,11 @@ async function updateSession(
       headers: newRequestHeaders,
       authorizationUrl,
     };
+  }
+
+  // A downstream handler owns refresh on this request. Don't forward an expired token as authenticated.
+  if (options.skipSessionRefresh) {
+    return { session: { user: null }, headers: newRequestHeaders };
   }
 
   try {
@@ -502,7 +507,7 @@ async function refreshSession({
   ensureSignedIn?: boolean;
 } = {}): Promise<UserInfo | NoUserInfo> {
   const session = await getSessionFromCookie();
-  if (!session) {
+  if (!session?.accessToken) {
     if (ensureSignedIn) {
       await redirectToSignIn();
     }

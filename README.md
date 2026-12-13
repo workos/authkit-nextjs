@@ -721,6 +721,22 @@ export const { GET, POST } = handleAccessToken();
 POST accepts only same-origin requests: cross-site requests get a 403 based on `Sec-Fetch-Site` or `Origin`, so call the endpoint from your own app's pages.
 A rejected refresh grant returns a 401. If checking the current session again finds no fresh token, automatic retries stop until the session changes.
 
+For this route's POST, use `authkit()` with `skipSessionRefresh` in your proxy so only the route handler rotates the session. Keep the path in your proxy matcher and let GET use the usual proxy behavior:
+
+```ts
+// proxy.ts (middleware.ts on older Next.js versions)
+import { authkit, handleAuthkitProxy } from '@workos-inc/authkit-nextjs';
+import type { NextRequest } from 'next/server';
+
+export async function proxy(request: NextRequest) {
+  const skipSessionRefresh = request.method === 'POST' && request.nextUrl.pathname === '/api/auth/access-token';
+  const { headers } = await authkit(request, { skipSessionRefresh });
+  return handleAuthkitProxy(request, headers);
+}
+```
+
+Pass `handleAccessToken({ onRefreshError })` to report the original error through your own logger. Without a callback, or if it fails, AuthKit logs only a generic warning. The client response is generic either way.
+
 ##### Security Considerations
 
 JWT tokens are sensitive credentials and should be handled carefully:

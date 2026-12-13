@@ -112,9 +112,10 @@ describe('handleAccessToken', () => {
     await expect(response.json()).resolves.toEqual({ error: 'Failed to refresh access token' });
   });
 
-  it('POST returns a generic error when the refresh fails', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.mocked(refreshSession).mockRejectedValue(new Error('unexpected refresh failure: secret detail'));
+  it('POST does not include upstream error details in its default warning or response', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sentinel = 'upstream-sensitive-sentinel';
+    vi.mocked(refreshSession).mockRejectedValue(new Error(sentinel));
     const request = new Request(endpoint, { method: 'POST', headers: { 'Sec-Fetch-Site': 'none' } });
 
     const response = await POST(request);
@@ -122,5 +123,24 @@ describe('handleAccessToken', () => {
     expect(response.status).toBe(500);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     await expect(response.json()).resolves.toEqual({ error: 'Failed to refresh access token' });
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Failed to refresh access token');
+  });
+
+  it.each([false, true])('uses the default warning only if onRefreshError fails (%s)', async (callbackFails) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = new TokenRefreshError('upstream-sensitive-sentinel');
+    const onRefreshError = vi.fn(async () => {
+      if (callbackFails) throw new Error('logger-sensitive-sentinel');
+    });
+    const { POST } = handleAccessToken({ onRefreshError });
+    vi.mocked(refreshSession).mockRejectedValue(error);
+
+    const response = await POST(new Request(endpoint, { method: 'POST' }));
+
+    expect(onRefreshError).toHaveBeenCalledExactlyOnceWith(error);
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({ error: 'Session expired' });
+    if (callbackFails) expect(warn).toHaveBeenCalledExactlyOnceWith('Failed to refresh access token');
+    else expect(warn).not.toHaveBeenCalled();
   });
 });
