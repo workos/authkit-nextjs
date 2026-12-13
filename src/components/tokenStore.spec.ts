@@ -346,7 +346,7 @@ describe('tokenStore', () => {
       expect(mockRefreshAccessTokenAction).not.toHaveBeenCalled();
     });
 
-    it('refreshes with POST, including the scheduled refresh', async () => {
+    it('refreshes with POST for an already expiring token and on manual refresh', async () => {
       const expiring = jwt(now() + 20);
       const fresh = jwt(now() + 3600);
       fetchMock
@@ -359,6 +359,28 @@ describe('tokenStore', () => {
       await expect(tokenStore.refreshToken()).resolves.toBe(fresh);
       expect(fetchMock).toHaveBeenLastCalledWith('/api/auth/access-token', expect.objectContaining({ method: 'POST' }));
       expect(mockRefreshAccessTokenAction).not.toHaveBeenCalled();
+    });
+
+    it('refreshes through the endpoint when the scheduled timer fires', async () => {
+      const initial = jwt(now() + 90);
+      const fresh = jwt(now() + 3600);
+      fetchMock
+        .mockResolvedValueOnce(respond(200, { accessToken: initial }))
+        .mockResolvedValueOnce(respond(200, { accessToken: fresh }));
+
+      await expect(tokenStore.getAccessTokenSilently()).resolves.toBe(initial);
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+        '/api/auth/access-token',
+        expect.objectContaining({ method: 'GET' }),
+      );
+
+      // The 90-second lifetime minus the 30-second buffer gives a 60-second delay.
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(fetchMock).toHaveBeenLastCalledWith('/api/auth/access-token', expect.objectContaining({ method: 'POST' }));
+      expect(tokenStore.getSnapshot().token).toBe(fresh);
+      expect(mockRefreshAccessTokenAction).not.toHaveBeenCalled();
+      expect(mockGetAccessTokenAction).not.toHaveBeenCalled();
     });
 
     it('surfaces endpoint errors and keeps the stale token', async () => {
