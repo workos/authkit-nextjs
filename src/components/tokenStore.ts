@@ -9,12 +9,16 @@ function unwrapRefreshResult(result: RefreshAccessTokenActionResult): string | u
   return result.accessToken;
 }
 
-class SessionExpiredError extends Error {}
+class SessionExpiredError extends Error {
+  constructor(readonly recoverAt = Date.now()) {
+    super('Session expired');
+  }
+}
 
 async function requestAccessTokenEndpoint(endpoint: string, method: 'GET' | 'POST'): Promise<string | undefined> {
   const response = await fetch(endpoint, { method, cache: 'no-store', credentials: 'same-origin' });
   if (method === 'POST' && response.status === 401) {
-    throw new SessionExpiredError('Session expired');
+    throw new SessionExpiredError();
   }
   // Non-JSON (e.g. an HTML sign-in page after a redirect) is an error, so the stale token is kept and retried.
   const body: Partial<RefreshAccessTokenActionResult> | null = await response.json().catch(() => null);
@@ -70,7 +74,10 @@ export class TokenStore {
   private listeners = new Set<() => void>();
   private refreshPromise: Promise<string | undefined> | null = null;
   private sessionGeneration = 0;
+  private sessionBinding: { userId?: string; sessionId?: string } | undefined;
   private sessionExpired = false;
+  private sessionRecoveryAt: number | undefined;
+  private recoveryListeners = new Set<() => void>();
   private refreshTimeout: ReturnType<typeof setTimeout> | undefined;
   private fastCookieConsumed = false;
   private accessTokenEndpoint: string | undefined;
@@ -79,6 +86,35 @@ export class TokenStore {
   // Server Actions, whose cookie writes make Next.js clear the router cache.
   setAccessTokenEndpoint(endpoint: string | undefined) {
     this.accessTokenEndpoint = endpoint;
+  }
+
+  bindSession(userId?: string, sessionId?: string) {
+    const previous = this.sessionBinding;
+    this.sessionBinding = { userId, sessionId };
+    if (previous && (previous.userId !== userId || previous.sessionId !== sessionId)) this.clearToken();
+  }
+
+  isSessionExpired = () => this.sessionExpired;
+
+  getSessionRecoveryAt = () => this.sessionRecoveryAt;
+
+  subscribeSessionRecovery = (listener: () => void) => {
+    this.recoveryListeners.add(listener);
+    return () => {
+      this.recoveryListeners.delete(listener);
+    };
+  };
+
+  consumeSessionRecovery() {
+    if (this.sessionRecoveryAt === undefined || this.sessionRecoveryAt > Date.now()) return false;
+    this.setSessionRecoveryAt(undefined);
+    return true;
+  }
+
+  private setSessionRecoveryAt(at: number | undefined) {
+    if (at === this.sessionRecoveryAt) return;
+    this.sessionRecoveryAt = at;
+    this.recoveryListeners.forEach((listener) => listener());
   }
 
   private async fetchAccessToken(): Promise<string | undefined> {
@@ -92,16 +128,32 @@ export class TokenStore {
 
     const generation = this.sessionGeneration;
     const previousToken = this.state.token;
+    const hadSession = Boolean(previousToken || this.sessionBinding?.userId);
+    let refreshed: string | undefined;
     try {
-      return await requestAccessTokenEndpoint(endpoint, 'POST');
+      refreshed = await requestAccessTokenEndpoint(endpoint, 'POST');
     } catch (error) {
       if (!(error instanceof SessionExpiredError) || generation !== this.sessionGeneration) throw error;
 
-      // A new request can see a session cookie another tab rotated while the POST was in flight.
-      const token = await requestAccessTokenEndpoint(endpoint, 'GET').catch(() => undefined);
-      if (token && token !== previousToken && !this.parseToken(token)?.isExpiring) return token;
-      throw error;
+      // A separate request can see a session cookie another tab rotated during the POST.
+      const recheck = await requestAccessTokenEndpoint(endpoint, 'GET')
+        .then((token) => ({ token }))
+        .catch(() => undefined);
+      const previous = this.parseToken(previousToken);
+      const current = this.parseToken(recheck?.token);
+      const sessionId = this.sessionBinding?.sessionId ?? previous?.payload.sid;
+      const currentId = current?.payload.sid;
+      const sessionChanged = sessionId !== undefined && currentId !== undefined && currentId !== sessionId;
+      if (recheck?.token && recheck.token !== previousToken && current && !current.isExpiring && !sessionChanged) {
+        return recheck.token;
+      }
+
+      const noSession = recheck !== undefined && !recheck.token;
+      const expiresAt = noSession || sessionChanged ? undefined : previous?.expiresAt;
+      throw new SessionExpiredError(expiresAt === undefined ? undefined : expiresAt * 1000);
     }
+    if (!refreshed && hadSession) throw new SessionExpiredError();
+    return refreshed;
   }
 
   subscribe = (listener: () => void) => {
@@ -305,6 +357,7 @@ export class TokenStore {
     // Session changes detach pending reads, which may still finish on either transport.
     this.sessionGeneration++;
     this.sessionExpired = false;
+    this.setSessionRecoveryAt(undefined);
     this.refreshPromise = null;
     if (this.refreshTimeout) {
       clearTimeout(this.refreshTimeout);
@@ -313,6 +366,7 @@ export class TokenStore {
   }
 
   async getAccessToken(): Promise<string | undefined> {
+    if (this.sessionExpired) return undefined;
     const fastToken = this.consumeFastCookie();
 
     if (fastToken) {
@@ -340,6 +394,7 @@ export class TokenStore {
   }
 
   async getAccessTokenSilently(): Promise<string | undefined> {
+    if (this.sessionExpired) return undefined;
     const fastToken = this.consumeFastCookie();
 
     if (fastToken) {
@@ -379,7 +434,6 @@ export class TokenStore {
   }
 
   private async refreshTokenSilently(): Promise<string | undefined> {
-    if (this.sessionExpired) return undefined;
     return this._refreshToken(true);
   }
 
@@ -443,7 +497,10 @@ export class TokenStore {
         }
 
         if (!isCurrentSession()) return undefined;
-        if (token) this.sessionExpired = false;
+        if (token && this.sessionExpired) {
+          this.sessionExpired = false;
+          this.setSessionRecoveryAt(undefined);
+        }
 
         // Only update state if token actually changed or if loading was true
         if (token !== previousToken || !silent) {
@@ -464,16 +521,19 @@ export class TokenStore {
         return token;
       } catch (error) {
         if (!isCurrentSession()) return undefined;
-        if (error instanceof SessionExpiredError) this.sessionExpired = true;
-        // Keep the stale token even when the refresh fails.
+        const rejected = error instanceof SessionExpiredError;
+        const needsRecovery = rejected && !this.sessionExpired;
+        if (rejected) this.sessionExpired = true;
         this.setState({
+          // Keep the previous token only for retryable failures.
+          ...(rejected ? { token: undefined } : {}),
           loading: false,
           error: error instanceof Error ? error : new Error(String(error)),
         });
 
         if (!isCurrentSession()) return undefined;
-        // Replace the refresh timer with a retry unless the session was rejected.
-        this.scheduleRefresh();
+        this.scheduleRefresh(); // Clears the existing timer and only retries non-terminal failures.
+        if (needsRecovery) this.setSessionRecoveryAt(error.recoverAt);
 
         throw error;
       } finally {
@@ -489,7 +549,9 @@ export class TokenStore {
     this.state = { token: undefined, loading: false, error: null };
     this.fastCookieConsumed = false;
     this.accessTokenEndpoint = undefined;
+    this.sessionBinding = undefined;
     this.listeners.clear();
+    this.recoveryListeners.clear();
   }
 }
 

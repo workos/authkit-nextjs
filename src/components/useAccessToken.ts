@@ -39,7 +39,6 @@ export function useAccessToken(): UseAccessTokenReturn {
   const userId = user?.id;
   const userRef = useRef(user);
   userRef.current = user;
-  const prevSessionRef = useRef(sessionId);
   const prevUserIdRef = useRef(userId);
 
   const tokenState = useSyncExternalStore(tokenStore.subscribe, tokenStore.getSnapshot, tokenStore.getServerSnapshot);
@@ -56,22 +55,13 @@ export function useAccessToken(): UseAccessTokenReturn {
       setIsInitialTokenLoading(false);
       // Clear token when user logs out
       if (prevUserIdRef.current !== undefined) {
-        tokenStore.clearToken();
+        tokenStore.bindSession();
       }
       prevUserIdRef.current = undefined;
-      prevSessionRef.current = undefined;
       return;
     }
 
-    // Only clear token if user or session actually changed (not on initial mount)
-    const sessionChanged = prevSessionRef.current !== undefined && prevSessionRef.current !== sessionId;
-    const userChanged = prevUserIdRef.current !== undefined && prevUserIdRef.current !== userId;
-
-    if (sessionChanged || userChanged) {
-      tokenStore.clearToken();
-    }
-
-    prevSessionRef.current = sessionId;
+    tokenStore.bindSession(userId, sessionId);
     prevUserIdRef.current = userId;
 
     // Check if getAccessTokenSilently will actually fetch (not just return cached)

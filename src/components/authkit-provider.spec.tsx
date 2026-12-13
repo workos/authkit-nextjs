@@ -1,3 +1,4 @@
+import type { User } from '@workos-inc/node';
 import type { Mock } from 'vitest';
 import React from 'react';
 import { render, waitFor, act } from '@testing-library/react';
@@ -318,6 +319,137 @@ describe('AuthKitProvider', () => {
         expect(window.location.reload).not.toHaveBeenCalled();
       });
     });
+  });
+});
+
+describe('AuthKitProvider endpoint recovery', () => {
+  const jwt = (sid: string, seconds: number) => {
+    const now = Math.floor(Date.now() / 1000);
+    return `eyJhbGciOiJIUzI1NiJ9.${btoa(JSON.stringify({ sid, iat: now, exp: now + seconds }))}.fake`;
+  };
+  const json = (status: number, accessToken?: string) => Response.json({ accessToken }, { status });
+  const fetchMock = vi.fn<typeof fetch>();
+  const recover = vi.fn();
+  const provider = (sessionId: string) => (
+    <AuthKitProvider
+      key={sessionId}
+      initialAuth={{ user: { id: 'fake-user' } as User, sessionId }}
+      accessTokenEndpoint="/api/auth/access-token"
+      onSessionExpired={recover}
+    >
+      <div />
+    </AuthKitProvider>
+  );
+
+  beforeEach(() => {
+    tokenStore.reset();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    fetchMock.mockReset();
+    recover.mockClear();
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  afterEach(() => {
+    tokenStore.reset();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    document.cookie = 'test-rotation=; Max-Age=0; Path=/';
+  });
+
+  const rejectCurrentSession = async (current: string | undefined) => {
+    fetchMock.mockResolvedValueOnce(json(200, jwt('previous', 29)));
+    fetchMock.mockResolvedValueOnce(json(401));
+    fetchMock.mockResolvedValueOnce(json(200, current));
+    await expect(tokenStore.getAccessTokenSilently()).rejects.toThrow('Session expired');
+  };
+
+  it('clears a rejected token now and recovers only at expiry in a visible tab', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    render(provider('previous'));
+    await rejectCurrentSession(jwt('previous', 29));
+    expect(tokenStore.getSnapshot().token).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(28_999);
+    expect(recover).not.toHaveBeenCalled();
+    visibility.mockReturnValue('hidden');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(recover).not.toHaveBeenCalled();
+
+    visibility.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(recover).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['missing', 'different'])('recovers immediately when the rechecked session is %s', async (session) => {
+    render(provider('previous'));
+    await rejectCurrentSession(session === 'missing' ? undefined : jwt('different', 3600));
+    expect(tokenStore.getSnapshot().token).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recover).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not recover at JWT expiry after a transient refresh failure', async () => {
+    render(provider('previous'));
+    const token = jwt('previous', 29);
+    fetchMock.mockResolvedValueOnce(json(200, token)).mockResolvedValueOnce(json(500));
+    await expect(tokenStore.getAccessTokenSilently()).rejects.toThrow('Failed to fetch access token (500)');
+
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(recover).not.toHaveBeenCalled();
+    expect(tokenStore.getSnapshot().token).toBe(token);
+  });
+
+  it('cancels pending expiry recovery when the provider binds a new session', async () => {
+    const { rerender } = render(provider('previous'));
+    await rejectCurrentSession(jwt('previous', 29));
+    rerender(provider('current'));
+
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(recover).not.toHaveBeenCalled();
+  });
+
+  it.each([200, 401])('ignores a late POST %s after rebind without aborting the request', async (status) => {
+    const { rerender } = render(provider('previous'));
+    const previous = jwt('previous', 90);
+    fetchMock.mockResolvedValueOnce(json(200, previous));
+    await expect(tokenStore.getAccessTokenSilently()).resolves.toBe(previous);
+    vi.setSystemTime(Date.now() + 61_000); // The old token has 29 seconds left when the POST starts.
+
+    let finish!: () => void;
+    fetchMock.mockImplementationOnce(
+      (_url, init) =>
+        new Promise<Response>((resolve) => {
+          finish = () => {
+            if (status === 200 && !init?.signal?.aborted) document.cookie = 'test-rotation=received; Path=/';
+            resolve(json(status, jwt('previous', 29)));
+          };
+        }),
+    );
+    const oldPost = tokenStore.refreshToken();
+
+    rerender(provider('current'));
+    const current = jwt('current', 90);
+    fetchMock.mockResolvedValueOnce(json(200, current));
+    const newRead = tokenStore.getAccessTokenSilently();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await expect(newRead).resolves.toBe(current);
+    finish();
+    await expect(oldPost).resolves.toBeUndefined();
+    if (status === 200) expect(document.cookie).toContain('test-rotation=received');
+
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(recover).not.toHaveBeenCalled();
+    expect(tokenStore.getSnapshot().token).toBe(current);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    const fresh = jwt('current', 3600);
+    fetchMock.mockResolvedValueOnce(json(200, fresh));
+    await expect(tokenStore.refreshToken()).resolves.toBe(fresh);
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/auth/access-token', expect.objectContaining({ method: 'POST' }));
   });
 });
 

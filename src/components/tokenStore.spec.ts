@@ -419,7 +419,7 @@ describe('tokenStore', () => {
       await expect(tokenStore.getAccessTokenSilently()).resolves.toBe(stale);
       await expect(tokenStore.refreshToken()).rejects.toThrow('Session expired');
       expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST', 'GET']);
-      expect(tokenStore.getSnapshot().token).toBe(stale);
+      expect(tokenStore.getSnapshot().token).toBeUndefined();
       expect(vi.getTimerCount()).toBe(0);
 
       await vi.advanceTimersByTimeAsync(360_000);

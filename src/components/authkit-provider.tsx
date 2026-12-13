@@ -1,6 +1,15 @@
 'use client';
 
-import React, { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, {
+  createContext,
+  ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   checkSessionAction,
   getAuthAction,
@@ -74,6 +83,14 @@ export const AuthKitProvider = ({
   const [impersonator, setImpersonator] = useState<Impersonator | undefined>(initialAuth?.impersonator);
   const [loading, setLoading] = useState(!initialAuth);
   const redirectingRef = useRef(false);
+  const ownsTokenStore = useContext(AuthContext) === undefined;
+  const userId = user?.id;
+
+  // Bind before token consumers' effects. A provider remount can replace a session
+  // without any mounted useAccessToken hook seeing both identities.
+  useLayoutEffect(() => {
+    if (ownsTokenStore && !loading) tokenStore.bindSession(userId, sessionId);
+  }, [ownsTokenStore, loading, userId, sessionId]);
 
   // Redirect client-side to avoid CORS errors that occur when redirect()
   // is called from a server action to an external URL.
@@ -166,20 +183,49 @@ export const AuthKitProvider = ({
     await handleSignOutAction({ returnTo });
   }, []);
 
-  useEffect(() => {
-    if (!initialAuth) {
-      getAuth();
-    }
+  const recoverSession = useCallback(() => {
+    if (onSessionExpired === false) return;
+    if (onSessionExpired) onSessionExpired();
+    else window.location.reload();
+  }, [onSessionExpired]);
 
+  useEffect(() => {
+    if (!initialAuth) getAuth();
+  }, [onSessionExpired]);
+
+  useEffect(() => {
+    if (onSessionExpired === false || !ownsTokenStore) return;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const recoverIfVisible = () => {
+      if (document.visibilityState === 'visible' && tokenStore.consumeSessionRecovery()) recoverSession();
+    };
+    const scheduleRecovery = () => {
+      clearTimeout(timer);
+      const at = tokenStore.getSessionRecoveryAt();
+      if (at !== undefined) timer = setTimeout(recoverIfVisible, Math.max(0, at - Date.now()));
+    };
+    const unsubscribe = tokenStore.subscribeSessionRecovery(scheduleRecovery);
+    scheduleRecovery();
+    document.addEventListener('visibilitychange', recoverIfVisible);
+    return () => {
+      unsubscribe();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', recoverIfVisible);
+    };
+  }, [onSessionExpired, ownsTokenStore, recoverSession]);
+
+  useEffect(() => {
     // Return early if the session expired checks are disabled.
     if (onSessionExpired === false) {
       return;
     }
 
     let visibilityChangedCalled = false;
+    let active = true;
 
     const handleVisibilityChange = async () => {
-      if (visibilityChangedCalled) {
+      if (visibilityChangedCalled || tokenStore.isSessionExpired()) {
         return;
       }
 
@@ -197,12 +243,13 @@ export const AuthKitProvider = ({
         } catch (error) {
           // 'Failed to fetch' is the error we are looking for if the action fails
           // If any other error happens, for other reasons, we should not reload the page
-          if (error instanceof Error && error.message.includes('Failed to fetch')) {
-            if (onSessionExpired) {
-              onSessionExpired();
-            } else {
-              window.location.reload();
-            }
+          if (
+            active &&
+            !tokenStore.isSessionExpired() &&
+            error instanceof Error &&
+            error.message.includes('Failed to fetch')
+          ) {
+            recoverSession();
           }
         } finally {
           visibilityChangedCalled = false;
@@ -214,10 +261,11 @@ export const AuthKitProvider = ({
     window.addEventListener('focus', handleVisibilityChange);
 
     return () => {
+      active = false;
       window.removeEventListener('focus', handleVisibilityChange);
       window.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [onSessionExpired]);
+  }, [onSessionExpired, recoverSession, sessionId, userId]);
 
   return (
     <AuthContext.Provider
