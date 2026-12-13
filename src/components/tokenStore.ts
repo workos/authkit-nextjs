@@ -64,6 +64,7 @@ export class TokenStore {
 
   private listeners = new Set<() => void>();
   private refreshPromise: Promise<string | undefined> | null = null;
+  private sessionGeneration = 0;
   private refreshTimeout: ReturnType<typeof setTimeout> | undefined;
   private fastCookieConsumed = false;
   private accessTokenEndpoint: string | undefined;
@@ -275,7 +276,14 @@ export class TokenStore {
   }
 
   clearToken() {
+    this.invalidateSession();
     this.setState({ token: undefined, error: null, loading: false });
+  }
+
+  private invalidateSession() {
+    // Session changes detach pending reads, which may still finish on either transport.
+    this.sessionGeneration++;
+    this.refreshPromise = null;
     if (this.refreshTimeout) {
       clearTimeout(this.refreshTimeout);
       this.refreshTimeout = undefined;
@@ -358,6 +366,8 @@ export class TokenStore {
     }
 
     const previousToken = this.state.token;
+    const generation = this.sessionGeneration;
+    const isCurrentSession = () => generation === this.sessionGeneration;
 
     // Only set loading for user-initiated refreshes, not background refreshes
     if (!silent) {
@@ -366,6 +376,8 @@ export class TokenStore {
       // Clear error for silent refreshes but don't set loading
       this.setState({ error: null });
     }
+
+    if (!isCurrentSession()) return undefined;
 
     this.refreshPromise = (async () => {
       try {
@@ -381,6 +393,7 @@ export class TokenStore {
           if (!previousToken) {
             // No local token, need to check server
             token = await this.fetchAccessToken();
+            if (!isCurrentSession()) return undefined;
             const tokenData = this.parseToken(token);
 
             // Set the token even if it's expiring, to preserve it in case refresh fails
@@ -393,6 +406,7 @@ export class TokenStore {
             }
 
             // If the token from server is expiring, refresh it
+            if (!isCurrentSession()) return undefined;
             if (!token || (tokenData && tokenData.isExpiring)) {
               const refreshedToken = await this.fetchRefreshedAccessToken();
               if (refreshedToken) {
@@ -405,6 +419,8 @@ export class TokenStore {
           }
         }
 
+        if (!isCurrentSession()) return undefined;
+
         // Only update state if token actually changed or if loading was true
         if (token !== previousToken || !silent) {
           this.setState({
@@ -414,6 +430,7 @@ export class TokenStore {
           });
         }
 
+        if (!isCurrentSession()) return undefined;
         const tokenData = this.parseToken(token);
         if (tokenData) {
           this.scheduleRefresh(tokenData.timeUntilExpiry);
@@ -422,18 +439,20 @@ export class TokenStore {
 
         return token;
       } catch (error) {
+        if (!isCurrentSession()) return undefined;
         // Don't clear the token immediately - keep the stale one while retrying
         this.setState({
           loading: false,
           error: error instanceof Error ? error : new Error(String(error)),
         });
 
+        if (!isCurrentSession()) return undefined;
         // Schedule a retry after delay
         this.scheduleRefresh();
 
         throw error;
       } finally {
-        this.refreshPromise = null;
+        if (isCurrentSession()) this.refreshPromise = null;
       }
     })();
 
@@ -441,14 +460,10 @@ export class TokenStore {
   }
 
   reset() {
+    this.invalidateSession();
     this.state = { token: undefined, loading: false, error: null };
-    this.refreshPromise = null;
     this.fastCookieConsumed = false;
     this.accessTokenEndpoint = undefined;
-    if (this.refreshTimeout) {
-      clearTimeout(this.refreshTimeout);
-      this.refreshTimeout = undefined;
-    }
     this.listeners.clear();
   }
 }

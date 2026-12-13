@@ -383,6 +383,32 @@ describe('tokenStore', () => {
       expect(mockGetAccessTokenAction).not.toHaveBeenCalled();
     });
 
+    it.each(['endpoint', 'Server Action'])('drops an in-flight %s read when the session changes', async (transport) => {
+      let resolveOld!: (token: string) => void;
+      const oldToken = new Promise<string>((resolve) => {
+        resolveOld = resolve;
+      });
+      const newToken = 'new-session-token';
+      const read = transport === 'endpoint' ? fetchMock : mockGetAccessTokenAction;
+      if (transport === 'endpoint') {
+        read.mockReturnValueOnce(oldToken.then((accessToken) => respond(200, { accessToken })));
+        read.mockResolvedValueOnce(respond(200, { accessToken: newToken }));
+      } else {
+        tokenStore.setAccessTokenEndpoint(undefined);
+        read.mockReturnValueOnce(oldToken).mockResolvedValueOnce(newToken);
+      }
+
+      const oldRead = tokenStore.getAccessTokenSilently();
+      tokenStore.clearToken();
+      const newRead = tokenStore.getAccessTokenSilently();
+
+      expect(read).toHaveBeenCalledTimes(2);
+      await expect(newRead).resolves.toBe(newToken);
+      resolveOld('previous-session-token');
+      await expect(oldRead).resolves.toBeUndefined();
+      expect(tokenStore.getSnapshot().token).toBe(newToken);
+    });
+
     it('surfaces endpoint errors and keeps the stale token', async () => {
       const token = jwt(now() + 3600);
       fetchMock
