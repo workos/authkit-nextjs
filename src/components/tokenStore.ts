@@ -21,8 +21,9 @@ const MAX_REFRESH_DELAY_SECONDS = 24 * 60 * 60;
 const RETRY_DELAY_SECONDS = 300; // 5 minutes for retry on error
 const jwtCookieName = 'workos-access-token';
 
-function localNowSeconds() {
-  return Math.floor(Date.now() / 1000);
+/** Seconds on a clock that wall-clock changes (NTP syncs, manual edits) cannot move. */
+function monotonicSeconds() {
+  return (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
 }
 
 export class TokenStore {
@@ -62,11 +63,12 @@ export class TokenStore {
   private refreshTimeout: ReturnType<typeof setTimeout> | undefined;
   private fastCookieConsumed = false;
   /**
-   * How far the local clock is known to run behind the server, in seconds (>= 0), learned
-   * from token `iat` claims. Expiry checks and refresh scheduling add it so a slow client
-   * clock can't keep serving tokens the server already rejects (#470).
+   * Lower bound on server time, as server seconds at monotonic time zero, learned from
+   * token `iat` claims (#470). Server time is at least `iat` plus the monotonic time
+   * elapsed since, so a client clock running behind is corrected, while a wall clock
+   * that later catches up simply takes over again: no offset is ever left stale.
    */
-  private clockSkewSeconds = 0;
+  private serverClockFloor: number | null = null;
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -101,19 +103,25 @@ export class TokenStore {
 
   /**
    * Learn server time from a token's `iat` (the server's clock when it minted the token).
-   * The server clock is at least `iat`, so this can only move the estimate forward: it
-   * corrects a client clock that runs behind and never trusts an old token's `iat` to mean
-   * the client is ahead.
+   * It is only ever a lower bound, so an older token can never pull the estimate back.
    */
   private observeServerTime(token: string | undefined) {
     if (!token) return;
     try {
       const { payload } = decodeJwt(token);
       if (typeof payload.iat !== 'number') return;
-      this.clockSkewSeconds = Math.max(this.clockSkewSeconds, payload.iat - localNowSeconds());
+      const floor = payload.iat - monotonicSeconds();
+      this.serverClockFloor = this.serverClockFloor === null ? floor : Math.max(this.serverClockFloor, floor);
     } catch {
       // Opaque or malformed token: nothing to learn.
     }
+  }
+
+  /** Current time in seconds: the local clock, or the server-time floor when that is later. */
+  private nowSeconds() {
+    const local = Date.now() / 1000;
+    const server = this.serverClockFloor === null ? local : this.serverClockFloor + monotonicSeconds();
+    return Math.floor(Math.max(local, server));
   }
 
   private setState(updates: Partial<TokenState>) {
@@ -240,7 +248,7 @@ export class TokenStore {
 
     try {
       const { payload } = decodeJwt(token);
-      const now = localNowSeconds() + this.clockSkewSeconds;
+      const now = this.nowSeconds();
 
       if (typeof payload.exp !== 'number') {
         return null;
@@ -446,7 +454,7 @@ export class TokenStore {
     this.state = { token: undefined, loading: false, error: null };
     this.refreshPromise = null;
     this.fastCookieConsumed = false;
-    this.clockSkewSeconds = 0;
+    this.serverClockFloor = null;
     if (this.refreshTimeout) {
       clearTimeout(this.refreshTimeout);
       this.refreshTimeout = undefined;

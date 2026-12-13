@@ -52,10 +52,12 @@ describe('tokenStore clock skew (#470)', () => {
         accessToken: first,
       });
       await store.refreshToken();
+      // Isolate the expiry check in getAccessToken() from the proactive refresh timer.
+      vi.clearAllTimers();
 
       // 280s later the token is within the 30s buffer of its real expiry.
       // The local clock thinks it still has 620s left.
-      vi.setSystemTime((CLIENT_NOW + 280) * 1000);
+      await vi.advanceTimersByTimeAsync(280 * 1000);
       mockRefreshAccessTokenAction.mockResolvedValueOnce({
         accessToken: second,
       });
@@ -85,7 +87,7 @@ describe('tokenStore clock skew (#470)', () => {
       await store.getAccessTokenSilently();
       expect(mockRefreshAccessTokenAction).not.toHaveBeenCalled();
 
-      vi.setSystemTime((CLIENT_NOW + 280) * 1000);
+      await vi.advanceTimersByTimeAsync(280 * 1000);
       mockRefreshAccessTokenAction.mockResolvedValueOnce({
         accessToken: refreshed,
       });
@@ -114,6 +116,37 @@ describe('tokenStore clock skew (#470)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('drops the correction once the device clock is fixed (no refresh storm after an NTP sync)', async () => {
+    const SKEW = 600;
+    const first = jwt({ iat: CLIENT_NOW + SKEW, exp: CLIENT_NOW + SKEW + TOKEN_LIFETIME });
+    mockRefreshAccessTokenAction.mockResolvedValueOnce({ accessToken: first });
+    await store.refreshToken();
+
+    // The OS fixes the wall clock: it jumps forward by SKEW while no real time passes.
+    vi.setSystemTime((CLIENT_NOW + SKEW) * 1000);
+    const fresh = jwt({ iat: CLIENT_NOW + SKEW, exp: CLIENT_NOW + SKEW + TOKEN_LIFETIME });
+    mockRefreshAccessTokenAction.mockResolvedValueOnce({ accessToken: fresh });
+    await store.refreshToken();
+
+    expect(store.parseToken(fresh)?.timeUntilExpiry).toBe(TOKEN_LIFETIME);
+    await expect(store.getAccessToken()).resolves.toBe(fresh);
+    await vi.advanceTimersByTimeAsync(60 * 1000);
+    expect(mockRefreshAccessTokenAction).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a learned correction when an older token is seen later', async () => {
+    const SKEW = 600;
+    const fresh = jwt({ iat: CLIENT_NOW + SKEW, exp: CLIENT_NOW + SKEW + TOKEN_LIFETIME });
+    mockRefreshAccessTokenAction.mockResolvedValueOnce({ accessToken: fresh });
+    await store.refreshToken();
+
+    const older = jwt({ iat: CLIENT_NOW - 200, exp: CLIENT_NOW + 100 });
+    mockRefreshAccessTokenAction.mockResolvedValueOnce({ accessToken: older });
+    await store.refreshToken();
+
+    expect(store.parseToken(fresh)?.timeUntilExpiry).toBe(TOKEN_LIFETIME);
   });
 
   it('behaves exactly as before for tokens without iat', async () => {
