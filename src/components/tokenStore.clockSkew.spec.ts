@@ -35,6 +35,7 @@ describe('tokenStore clock skew (#470)', () => {
   afterEach(() => {
     store.reset();
     vi.clearAllTimers();
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -126,7 +127,7 @@ describe('tokenStore clock skew (#470)', () => {
 
     // The OS fixes the wall clock: it jumps forward by SKEW while no real time passes.
     vi.setSystemTime((CLIENT_NOW + SKEW) * 1000);
-    const fresh = jwt({ iat: CLIENT_NOW + SKEW, exp: CLIENT_NOW + SKEW + TOKEN_LIFETIME });
+    const fresh = jwt({ iat: CLIENT_NOW + SKEW + 1, exp: CLIENT_NOW + SKEW + 1 + TOKEN_LIFETIME });
     mockRefreshAccessTokenAction.mockResolvedValueOnce({ accessToken: fresh });
     await store.refreshToken();
 
@@ -134,6 +135,25 @@ describe('tokenStore clock skew (#470)', () => {
     await expect(store.getAccessToken()).resolves.toBe(fresh);
     await vi.advanceTimersByTimeAsync(60 * 1000);
     expect(mockRefreshAccessTokenAction).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the correction across device sleep, when the monotonic clock pauses', async () => {
+    // performance.now() pauses while the device sleeps.
+    vi.spyOn(performance, 'now').mockReturnValue(1_000);
+    const SKEW = 600;
+    const first = jwt({ iat: CLIENT_NOW + SKEW, exp: CLIENT_NOW + SKEW + TOKEN_LIFETIME });
+    mockRefreshAccessTokenAction.mockResolvedValueOnce({ accessToken: first });
+    await store.refreshToken();
+    vi.clearAllTimers();
+
+    // Sleep for 6 minutes: the wall clock advances, performance.now() does not.
+    vi.setSystemTime((CLIENT_NOW + 360) * 1000);
+
+    // By server time the token expired 60s ago; it must not be served.
+    expect(store.parseToken(first)?.isExpiring).toBe(true);
+    const second = jwt({ iat: CLIENT_NOW + SKEW + 360, exp: CLIENT_NOW + SKEW + 360 + TOKEN_LIFETIME });
+    mockRefreshAccessTokenAction.mockResolvedValueOnce({ accessToken: second });
+    await expect(store.getAccessToken()).resolves.toBe(second);
   });
 
   it('keeps a learned correction when an older token is seen later', async () => {
