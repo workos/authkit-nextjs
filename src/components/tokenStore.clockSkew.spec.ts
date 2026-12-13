@@ -1,0 +1,125 @@
+import type { Mock } from 'vitest';
+import { TokenStore } from './tokenStore.js';
+import { getAccessTokenAction, refreshAccessTokenAction } from '../actions.js';
+
+vi.mock('../actions.js', () => ({
+  getAccessTokenAction: vi.fn(),
+  refreshAccessTokenAction: vi.fn(),
+}));
+
+const mockGetAccessTokenAction = getAccessTokenAction as Mock;
+const mockRefreshAccessTokenAction = refreshAccessTokenAction as Mock;
+
+function b64url(value: unknown) {
+  return Buffer.from(JSON.stringify(value)).toString('base64url');
+}
+
+function jwt(claims: Record<string, unknown>) {
+  return `${b64url({ alg: 'RS256', typ: 'JWT' })}.${b64url({ sub: 'user_123', sid: 'session_123', ...claims })}.sig`;
+}
+
+// Real time is CLIENT_NOW + skew; the browser clock reads CLIENT_NOW.
+const CLIENT_NOW = 1_700_000_000;
+const TOKEN_LIFETIME = 300; // default AuthKit access tokens are ~5 minutes
+
+describe('tokenStore clock skew (#470)', () => {
+  let store: TokenStore;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(CLIENT_NOW * 1000);
+    vi.resetAllMocks();
+    store = new TokenStore();
+  });
+
+  afterEach(() => {
+    store.reset();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  describe('client clock behind the server', () => {
+    const SKEW = 600; // 10 minutes behind
+    const serverNow = CLIENT_NOW + SKEW;
+
+    it('treats a freshly minted token as expiring by server time, not by the skewed local clock', async () => {
+      const first = jwt({ iat: serverNow, exp: serverNow + TOKEN_LIFETIME });
+      const second = jwt({
+        iat: serverNow + 280,
+        exp: serverNow + 280 + TOKEN_LIFETIME,
+      });
+      mockRefreshAccessTokenAction.mockResolvedValueOnce({
+        accessToken: first,
+      });
+      await store.refreshToken();
+
+      // 280s later the token is within the 30s buffer of its real expiry.
+      // The local clock thinks it still has 620s left.
+      vi.setSystemTime((CLIENT_NOW + 280) * 1000);
+      mockRefreshAccessTokenAction.mockResolvedValueOnce({
+        accessToken: second,
+      });
+
+      await expect(store.getAccessToken()).resolves.toBe(second);
+      expect(mockRefreshAccessTokenAction).toHaveBeenCalledTimes(2);
+    });
+
+    it('schedules the proactive refresh from server time', async () => {
+      const first = jwt({ iat: serverNow, exp: serverNow + TOKEN_LIFETIME });
+      mockRefreshAccessTokenAction.mockResolvedValue({ accessToken: first });
+      await store.refreshToken();
+      expect(mockRefreshAccessTokenAction).toHaveBeenCalledTimes(1);
+
+      // Refresh should fire TOKEN_LIFETIME - 30s after mint (real time), not SKEW seconds late.
+      await vi.advanceTimersByTimeAsync((TOKEN_LIFETIME - 30) * 1000 + 1);
+      expect(mockRefreshAccessTokenAction).toHaveBeenCalledTimes(2);
+    });
+
+    it('catches a behind clock from any token, even one it did not just mint (iat in the local future)', async () => {
+      const existing = jwt({ iat: serverNow, exp: serverNow + TOKEN_LIFETIME });
+      const refreshed = jwt({
+        iat: serverNow + 280,
+        exp: serverNow + 280 + TOKEN_LIFETIME,
+      });
+      mockGetAccessTokenAction.mockResolvedValueOnce(existing);
+      await store.getAccessTokenSilently();
+      expect(mockRefreshAccessTokenAction).not.toHaveBeenCalled();
+
+      vi.setSystemTime((CLIENT_NOW + 280) * 1000);
+      mockRefreshAccessTokenAction.mockResolvedValueOnce({
+        accessToken: refreshed,
+      });
+      await expect(store.getAccessToken()).resolves.toBe(refreshed);
+    });
+  });
+
+  it('never reads an old token as "the client clock is ahead" (estimate only moves forward)', async () => {
+    const old = jwt({ iat: CLIENT_NOW - 200, exp: CLIENT_NOW + 100 });
+    mockGetAccessTokenAction.mockResolvedValueOnce(old);
+    await expect(store.getAccessTokenSilently()).resolves.toBe(old);
+    expect(store.parseToken(old)?.timeUntilExpiry).toBe(100);
+  });
+
+  it('learns the skew from the page-load cookie token', () => {
+    const SKEW = 600;
+    const cookieToken = jwt({
+      iat: CLIENT_NOW + SKEW,
+      exp: CLIENT_NOW + SKEW + TOKEN_LIFETIME,
+    });
+    vi.stubGlobal('window', { location: { protocol: 'https:' } });
+    vi.stubGlobal('document', { cookie: `workos-access-token=${cookieToken}` });
+    try {
+      const fromCookie = new TokenStore();
+      expect(fromCookie.parseToken(cookieToken)?.timeUntilExpiry).toBe(TOKEN_LIFETIME);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('behaves exactly as before for tokens without iat', async () => {
+    const noIat = jwt({ exp: CLIENT_NOW + TOKEN_LIFETIME });
+    mockRefreshAccessTokenAction.mockResolvedValueOnce({ accessToken: noIat });
+    await store.refreshToken();
+    expect(store.parseToken(noIat)?.timeUntilExpiry).toBe(TOKEN_LIFETIME);
+  });
+});
