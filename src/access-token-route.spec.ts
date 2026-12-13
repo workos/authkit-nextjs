@@ -8,9 +8,11 @@ vi.mock('./session.js', () => ({
 
 describe('handleAccessToken', () => {
   const { GET, POST } = handleAccessToken();
+  const endpoint = 'http://localhost:3000/api/auth/access-token';
 
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(refreshSession).mockResolvedValue({ user: null, accessToken: 'fake-access-token' } as never);
   });
 
   it('GET returns the current access token without refreshing', async () => {
@@ -25,19 +27,73 @@ describe('handleAccessToken', () => {
   });
 
   it('POST refreshes the session and returns the new access token', async () => {
-    vi.mocked(refreshSession).mockResolvedValue({ user: null, accessToken: 'refreshed' } as never);
+    const request = new Request(endpoint, { method: 'POST', headers: { Origin: 'http://localhost:3000' } });
 
-    const response = await POST();
+    const response = await POST(request);
 
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ accessToken: 'refreshed' });
+    await expect(response.json()).resolves.toEqual({ accessToken: 'fake-access-token' });
+  });
+
+  it('POST accepts a same-origin request', async () => {
+    const request = new Request(endpoint, { method: 'POST', headers: { 'Sec-Fetch-Site': 'same-origin' } });
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ accessToken: 'fake-access-token' });
+    expect(refreshSession).toHaveBeenCalledOnce();
+  });
+
+  it('POST rejects a cross-site Sec-Fetch-Site with 403', async () => {
+    const request = new Request(endpoint, { method: 'POST', headers: { 'Sec-Fetch-Site': 'cross-site' } });
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'Forbidden' });
+    expect(refreshSession).not.toHaveBeenCalled();
+  });
+
+  it('POST rejects a mismatched Origin with 403', async () => {
+    const request = new Request(endpoint, { method: 'POST', headers: { Origin: 'https://evil.example' } });
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'Forbidden' });
+    expect(refreshSession).not.toHaveBeenCalled();
+  });
+
+  it('POST accepts a request with neither Sec-Fetch-Site nor Origin', async () => {
+    const request = new Request(endpoint, { method: 'POST' });
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(200);
+    expect(refreshSession).toHaveBeenCalledOnce();
+  });
+
+  it('POST accepts an Origin matching the forwarded host behind a proxy', async () => {
+    const request = new Request('http://web:3000/api/auth/access-token', {
+      method: 'POST',
+      headers: { Origin: 'https://app.example.com', 'x-forwarded-host': 'app.example.com' },
+    });
+
+    const response = await POST(request);
+
+    expect(response.status).toBe(200);
+    expect(refreshSession).toHaveBeenCalledOnce();
   });
 
   it('POST returns a generic error when the refresh fails', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.mocked(refreshSession).mockRejectedValue(new Error('invalid_grant: secret detail'));
+    const request = new Request(endpoint, { method: 'POST', headers: { 'Sec-Fetch-Site': 'none' } });
 
-    const response = await POST();
+    const response = await POST(request);
 
     expect(response.status).toBe(500);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
