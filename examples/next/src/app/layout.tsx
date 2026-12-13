@@ -18,7 +18,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en">
       <body style={{ padding: 0, margin: 0 }}>
         <Theme accentColor="iris" panelBackground="solid" style={{ backgroundColor: 'var(--gray-1)' }}>
-          <AuthKitProvider>
+          <AuthKitProvider accessTokenEndpoint="/api/auth/access-token">
             <Impersonation />
             <Container style={{ backgroundColor: 'var(--gray-1)' }}>
               <Flex direction="column" gap="5" p="5" height="100vh">

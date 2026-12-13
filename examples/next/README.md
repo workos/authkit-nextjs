@@ -33,3 +33,7 @@ You will need a [WorkOS account](https://dashboard.workos.com/signup).
    ```bash
    pnpm dev
    ```
+
+## Testing the access token route
+
+From this directory, run `pnpm test:access-token`. The test builds the workspace package and starts Next.js and a stand-in WorkOS API on loopback. It needs no WorkOS account or credentials.
