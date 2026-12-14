@@ -91,7 +91,7 @@ export const AuthKitProvider = ({
   useLayoutEffect(() => {
     if (!ownsTokenStore) return;
     tokenStore.setAccessTokenEndpoint(accessTokenEndpoint);
-    return () => tokenStore.setAccessTokenEndpoint(undefined);
+    return () => tokenStore.detachEndpoint();
   }, [ownsTokenStore, accessTokenEndpoint]);
 
   // Bind before token consumers' effects. A provider remount can replace a session

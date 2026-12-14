@@ -80,7 +80,13 @@ export class TokenStore {
   private wakeCheck?: Promise<string | undefined>;
   private sessionGeneration = 0;
   private sessionBinding: { userId?: string; sessionId?: string } | undefined;
-  private pendingPosts = new Set<{ userId?: string; sessionId?: string; controller: AbortController }>();
+  private pendingPosts = new Set<{
+    userId?: string;
+    sessionId?: string;
+    endpoint: string;
+    controller: AbortController;
+    result: Promise<string | undefined>;
+  }>();
   private sessionExpired = false;
   private sessionRecoveryAt: number | undefined;
   private recoveryListeners = new Set<() => void>();
@@ -89,13 +95,17 @@ export class TokenStore {
   private accessTokenEndpoint: string | undefined;
 
   setAccessTokenEndpoint(endpoint: string | undefined) {
-    const previous = this.accessTokenEndpoint;
+    if (this.accessTokenEndpoint !== endpoint) this.detachEndpoint();
     this.accessTokenEndpoint = endpoint;
-    if (previous && previous !== endpoint) {
-      // Invalidate completions, not the session: an in-flight POST may still rotate its cookie.
-      this.detachRequests();
-      if (this.state.loading) this.setState({ loading: false });
-    }
+    // An explicit fallback to Server Actions isn't a temporary unmount.
+    if (!endpoint && this.sessionExpired) this.clearToken();
+  }
+
+  detachEndpoint() {
+    if (!this.accessTokenEndpoint) return;
+    this.accessTokenEndpoint = undefined;
+    this.detachRequests();
+    if (this.state.loading) this.setState({ loading: false });
   }
 
   hasEndpointSubscriber() {
@@ -163,6 +173,30 @@ export class TokenStore {
     return token;
   }
 
+  private postAccessToken(endpoint: string) {
+    // Remounts detach store updates, but the browser may still be waiting for Set-Cookie.
+    const { userId, sessionId } = this.sessionBinding ?? {};
+    for (const post of this.pendingPosts) {
+      if (
+        sessionId &&
+        post.sessionId === sessionId &&
+        post.userId === userId &&
+        post.endpoint === endpoint &&
+        !post.controller.signal.aborted
+      ) {
+        return post.result;
+      }
+    }
+
+    const controller = new AbortController();
+    const result = requestAccessTokenEndpoint(endpoint, 'POST', controller.signal);
+    const post = { userId, sessionId, endpoint, controller, result };
+    this.pendingPosts.add(post);
+    return result.finally(() => {
+      this.pendingPosts.delete(post);
+    });
+  }
+
   private async fetchRefreshedAccessToken(): Promise<string | undefined> {
     const endpoint = this.accessTokenEndpoint;
     if (!endpoint) return unwrapRefreshResult(await refreshAccessTokenAction());
@@ -170,13 +204,9 @@ export class TokenStore {
     const generation = this.sessionGeneration;
     const previousToken = this.state.token;
     const hadSession = Boolean(previousToken || this.sessionBinding?.userId);
-    const post = { ...this.sessionBinding, controller: new AbortController() };
-    this.pendingPosts.add(post);
     let refreshed: string | undefined;
     try {
-      refreshed = await requestAccessTokenEndpoint(endpoint, 'POST', post.controller.signal).finally(() => {
-        this.pendingPosts.delete(post);
-      });
+      refreshed = await this.postAccessToken(endpoint);
     } catch (error) {
       if (!(error instanceof SessionExpiredError) || generation !== this.sessionGeneration) throw error;
 

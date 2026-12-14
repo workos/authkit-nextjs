@@ -623,6 +623,34 @@ describe('AuthKitProvider endpoint recovery', () => {
     expect(recover).not.toHaveBeenCalled();
   });
 
+  it('restores automatic reads and session checks when switching back to Server Actions after rejection', async () => {
+    const { rerender } = render(provider('previous'));
+    await rejectCurrentSession(jwt('previous', 29));
+    expect(tokenStore.isSessionExpired()).toBe(true);
+
+    const current = jwt('previous', 3600);
+    vi.mocked(getAccessTokenAction).mockResolvedValueOnce(current);
+    rerender(
+      <AuthKitProvider
+        key="previous"
+        initialAuth={{ user: { id: 'fake-user' } as User, sessionId: 'previous' }}
+        onSessionExpired={recover}
+      >
+        <div />
+      </AuthKitProvider>,
+    );
+
+    await expect(tokenStore.getAccessTokenSilently()).resolves.toBe(current);
+    await expect(tokenStore.getAccessToken()).resolves.toBe(current);
+    expect(getAccessTokenAction).toHaveBeenCalledOnce();
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(29_000);
+    });
+    expect(checkSessionAction).toHaveBeenCalledOnce();
+    expect(recover).not.toHaveBeenCalled();
+  });
+
   it('cancels pending expiry recovery when the provider binds a new session', async () => {
     const { rerender } = render(provider('previous'));
     await rejectCurrentSession(jwt('previous', 29));
@@ -674,6 +702,35 @@ describe('AuthKitProvider endpoint recovery', () => {
     expect(tokenStore.getSnapshot().error).toBeNull();
     expect(recover).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('shares an in-flight POST across a same-session remount with an expiring token', async () => {
+    const { rerender } = render(provider('current'));
+    const delayed = Promise.withResolvers<Response>();
+    fetchMock.mockResolvedValueOnce(json(200, jwt('current', 90))).mockReturnValueOnce(delayed.promise);
+    await tokenStore.getAccessTokenSilently();
+    vi.setSystemTime(Date.now() + 61_000);
+    const oldRead = tokenStore.getAccessTokenSilently();
+    rerender(<div />);
+    rerender(
+      <AuthKitProvider
+        initialAuth={{ user: { id: 'fake-user' } as User, sessionId: 'current' }}
+        accessTokenEndpoint="/api/auth/access-token"
+        onSessionExpired={recover}
+      >
+        <TokenConsumer />
+      </AuthKitProvider>,
+    );
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+    const fresh = jwt('current', 3600);
+    await act(async () => {
+      delayed.resolve(json(200, fresh));
+      await expect(oldRead).resolves.toBeUndefined();
+      await expect(tokenStore.getAccessTokenSilently()).resolves.toBe(fresh);
+    });
+    expect(tokenStore.getSnapshot()).toMatchObject({ token: fresh, error: null });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(recover).not.toHaveBeenCalled();
   });
 
   it.each([200, 401])('ignores a late POST %s after a same-session remount without aborting it', async (status) => {
