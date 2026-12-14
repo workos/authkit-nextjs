@@ -77,6 +77,7 @@ export class TokenStore {
 
   private listeners = new Set<() => void>();
   private refreshPromise: Promise<string | undefined> | null = null;
+  private authAction?: Promise<unknown>;
   private wakeCheck?: Promise<string | undefined>;
   private sessionGeneration = 0;
   private sessionBinding: { userId?: string; sessionId?: string } | undefined;
@@ -171,6 +172,44 @@ export class TokenStore {
     const token = await requestAccessTokenEndpoint(this.accessTokenEndpoint, 'GET');
     this.assertMatchingSession(token);
     return token;
+  }
+
+  // The endpoint and provider Server Actions exchange the same single-use grant.
+  async runAuthAction<T extends { sessionId?: string }>(action: () => Promise<T>): Promise<T> {
+    if (!this.accessTokenEndpoint) return action();
+
+    this.wakeCheck = undefined;
+    const generation = this.sessionGeneration;
+    const previous = this.authAction ?? this.refreshPromise;
+    const run = async () => {
+      if (previous) await previous.catch(() => {});
+      // A remount may have detached the store read while its HTTP exchange continues.
+      if (this.pendingPosts.size) await Promise.allSettled([...this.pendingPosts].map((post) => post.result));
+      if (generation !== this.sessionGeneration) throw new Error('Session changed before the action started');
+      return action();
+    };
+
+    const pending = run();
+    this.authAction = pending;
+    let result: T;
+    try {
+      result = await pending;
+    } finally {
+      if (this.authAction === pending) this.authAction = undefined;
+    }
+
+    if (generation === this.sessionGeneration && !this.authAction) {
+      if (!result.sessionId || result.sessionId !== this.sessionBinding?.sessionId) {
+        this.clearToken();
+      } else {
+        // Actions omit the token. Let waiting readers share a GET for the updated claims.
+        const inUse = this.listeners.size > 0 || this.state.token !== undefined;
+        this.clearRefreshTimer();
+        this.clearCachedToken();
+        if (inUse) await this.getAccessTokenSilently().catch(() => {}); // Token errors stay in the store.
+      }
+    }
+    return result;
   }
 
   private postAccessToken(endpoint: string) {
@@ -417,14 +456,14 @@ export class TokenStore {
   }
 
   clearToken() {
-    this.invalidateSession();
-    this.setState({ token: undefined, error: null, loading: false });
+    this.detachRequests();
+    this.clearCachedToken();
   }
 
-  private invalidateSession() {
-    this.detachRequests();
+  private clearCachedToken() {
     this.sessionExpired = false;
     this.setSessionRecoveryAt(undefined);
+    this.setState({ token: undefined, error: null, loading: false });
   }
 
   private detachRequests() {
@@ -443,7 +482,7 @@ export class TokenStore {
   }
 
   async checkSessionOnWake() {
-    if (this.sessionExpired || this.refreshPromise) return;
+    if (this.sessionExpired || this.refreshPromise || this.authAction) return;
     if (!this.accessTokenEndpoint || !this.state.token || this.parseToken(this.state.token)?.isExpiring) {
       await this.getAccessTokenSilently();
       return;
@@ -539,6 +578,12 @@ export class TokenStore {
   private async _refreshToken(silent: boolean): Promise<string | undefined> {
     if (this.refreshPromise) {
       return this.refreshPromise;
+    }
+    if (this.authAction) {
+      const generation = this.sessionGeneration;
+      await this.authAction.catch(() => {}); // The caller handles its own action error.
+      if (generation !== this.sessionGeneration) return undefined;
+      return this._refreshToken(silent);
     }
 
     this.wakeCheck = undefined;
@@ -638,12 +683,13 @@ export class TokenStore {
   }
 
   reset() {
-    this.invalidateSession();
-    this.state = { token: undefined, loading: false, error: null };
+    this.listeners.clear();
+    this.clearToken();
     this.fastCookieConsumed = false;
     this.accessTokenEndpoint = undefined;
+    this.authAction = undefined;
+    this.pendingPosts.clear();
     this.sessionBinding = undefined;
-    this.listeners.clear();
     this.recoveryListeners.clear();
   }
 }

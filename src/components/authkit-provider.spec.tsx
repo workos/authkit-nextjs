@@ -704,6 +704,96 @@ describe('AuthKitProvider endpoint recovery', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  describe.each(['refreshAuth', 'switchToOrganization'])('%s with the endpoint', (method) => {
+    const initialAuth = { user: { id: 'fake-user' } as User, sessionId: 'current' };
+    const action = method === 'refreshAuth' ? refreshAuthAction : switchToOrganizationAction;
+    let runAction: () => Promise<unknown>;
+
+    function Consumer() {
+      const auth = useAuth();
+      useAccessToken();
+      runAction = () => (method === 'refreshAuth' ? auth.refreshAuth() : auth.switchToOrganization('new-org'));
+      return null;
+    }
+
+    beforeEach(async () => {
+      fetchMock.mockResolvedValueOnce(json(200, jwt('current', 90)));
+      (getAuthAction as Mock).mockResolvedValue(initialAuth);
+      render(
+        <AuthKitProvider initialAuth={initialAuth} accessTokenEndpoint="/api/auth/access-token">
+          <Consumer />
+        </AuthKitProvider>,
+      );
+      await act(async () => {
+        await tokenStore.getAccessTokenSilently();
+      });
+    });
+
+    it('waits for a scheduled POST and replaces its token with the action result', async () => {
+      const post = Promise.withResolvers<Response>();
+      const latest = jwt('current', 3600);
+      fetchMock.mockReturnValueOnce(post.promise).mockResolvedValueOnce(json(200, latest));
+      (action as Mock).mockResolvedValueOnce(initialAuth);
+      let change!: Promise<unknown>;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+        change = runAction();
+      });
+      expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+      expect(action).not.toHaveBeenCalled();
+
+      await act(async () => {
+        post.resolve(json(200, jwt('current', 90)));
+        await change;
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(action).toHaveBeenCalledOnce();
+      expect(tokenStore.getSnapshot().token).toBe(latest);
+      expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET']);
+    });
+
+    it('releases a waiting refresh when the action fails', async () => {
+      const pending = Promise.withResolvers<typeof initialAuth>();
+      (action as Mock).mockReturnValueOnce(pending.promise);
+      const fresh = jwt('current', 3600);
+      fetchMock.mockResolvedValueOnce(json(200, fresh));
+
+      await act(async () => {
+        const change = runAction();
+        const refresh = tokenStore.refreshToken();
+        pending.reject(new Error('Action failed'));
+        if (method === 'refreshAuth') await expect(change).resolves.toEqual({ error: 'Action failed' });
+        else await expect(change).rejects.toThrow('Action failed');
+        await expect(refresh).resolves.toBe(fresh);
+      });
+      expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+    });
+
+    it('does not spend a grant while the action is running', async () => {
+      const pending = Promise.withResolvers<typeof initialAuth>();
+      (action as Mock).mockReturnValueOnce(pending.promise);
+      const latest = jwt('current', 3600);
+      fetchMock.mockResolvedValueOnce(json(200, latest));
+      let change!: Promise<unknown>;
+      let read!: Promise<string | undefined>;
+      await act(async () => {
+        change = runAction();
+        await vi.advanceTimersByTimeAsync(60_000);
+        read = tokenStore.getAccessToken();
+      });
+      expect(action).toHaveBeenCalledOnce();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        pending.resolve(initialAuth);
+        await change;
+        await expect(read).resolves.toBe(latest);
+      });
+      expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET']);
+      expect(tokenStore.getSnapshot().token).toBe(latest);
+    });
+  });
+
   it('shares an in-flight POST across a same-session remount with an expiring token', async () => {
     const { rerender } = render(provider('current'));
     const delayed = Promise.withResolvers<Response>();

@@ -144,20 +144,14 @@ export const AuthKitProvider = ({
   }, []);
 
   const switchToOrganization = useCallback(
-    async (organizationId: string, options: SwitchToOrganizationOptions = {}) => {
-      const opts = { revalidationStrategy: 'none', ...options };
-      const result = await switchToOrganizationAction(organizationId, {
-        revalidationStrategy: 'none',
-        ...options,
-      });
-
-      if (opts.revalidationStrategy === 'none') {
-        await getAuth({ ensureSignedIn: true });
-      }
-
-      return result;
-    },
-    [],
+    (organizationId: string, options: SwitchToOrganizationOptions = {}) =>
+      tokenStore.runAuthAction(async () => {
+        const opts = { revalidationStrategy: 'none' as const, ...options };
+        const result = await switchToOrganizationAction(organizationId, opts);
+        if (opts.revalidationStrategy === 'none') await getAuth({ ensureSignedIn: true });
+        return result;
+      }),
+    [getAuth],
   );
 
   const refreshAuth = useCallback(
@@ -165,7 +159,7 @@ export const AuthKitProvider = ({
       if (redirectingRef.current) return;
       try {
         setLoading(true);
-        const auth = await refreshAuthAction({ ensureSignedIn, organizationId });
+        const auth = await tokenStore.runAuthAction(() => refreshAuthAction({ ensureSignedIn, organizationId }));
 
         if (handleSignInRedirect(auth)) return;
 
