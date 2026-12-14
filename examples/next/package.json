@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test:access-token": "timeout 120 node --test test/access-token-route.test.mjs",
+    "test:access-token": "node --test --test-timeout=120000 test/access-token-route.test.mjs",
     "lint": "next lint",
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit"
