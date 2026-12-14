@@ -4,8 +4,11 @@ import React from 'react';
 import { render, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { AuthKitProvider, useAuth } from './authkit-provider.js';
+import { useAccessToken } from './useAccessToken.js';
 import {
   checkSessionAction,
+  getAccessTokenAction,
+  refreshAccessTokenAction,
   getAuthAction,
   refreshAuthAction,
   handleSignOutAction,
@@ -15,6 +18,8 @@ import { tokenStore } from './tokenStore.js';
 
 vi.mock('../actions', () => ({
   checkSessionAction: vi.fn(),
+  getAccessTokenAction: vi.fn(),
+  refreshAccessTokenAction: vi.fn(),
   getAuthAction: vi.fn(),
   refreshAuthAction: vi.fn(),
   handleSignOutAction: vi.fn(),
@@ -343,6 +348,7 @@ describe('AuthKitProvider endpoint recovery', () => {
 
   beforeEach(() => {
     tokenStore.reset();
+    vi.clearAllMocks();
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
     fetchMock.mockReset();
@@ -356,6 +362,61 @@ describe('AuthKitProvider endpoint recovery', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     document.cookie = 'test-rotation=; Max-Age=0; Path=/';
+  });
+
+  it.each(['prop removal', 'unmount'])('restores Server Actions after root endpoint %s', async (change) => {
+    const { rerender, unmount } = render(provider('current'));
+    if (change === 'unmount') {
+      unmount();
+    } else {
+      rerender(
+        <AuthKitProvider key="current" initialAuth={{ user: { id: 'fake-user' } as User, sessionId: 'current' }}>
+          <div />
+        </AuthKitProvider>,
+      );
+    }
+    fetchMock.mockResolvedValue(json(200, 'old-endpoint-token'));
+    vi.mocked(getAccessTokenAction).mockResolvedValueOnce('current-token');
+    vi.mocked(refreshAccessTokenAction).mockResolvedValueOnce({ accessToken: 'fresh-token' });
+
+    await expect(tokenStore.getAccessTokenSilently()).resolves.toBe('current-token');
+    await expect(tokenStore.refreshToken()).resolves.toBe('fresh-token');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['focus', 'visibilitychange'])('lets an active token hook handle %s alone', async (event) => {
+    function TokenConsumer() {
+      useAccessToken();
+      return null;
+    }
+    const initialAuth = { user: { id: 'fake-user' } as User, sessionId: 'current' };
+    const wake = () => {
+      const target = event === 'focus' ? window : document;
+      target.dispatchEvent(new Event(event, { bubbles: true }));
+    };
+    fetchMock
+      .mockResolvedValueOnce(json(200, jwt('current', 90)))
+      .mockResolvedValueOnce(json(200, jwt('current', 3600)));
+    const { rerender } = render(
+      <AuthKitProvider accessTokenEndpoint="/api/auth/access-token" initialAuth={initialAuth}>
+        <TokenConsumer />
+      </AuthKitProvider>,
+    );
+    await act(async () => {
+      await tokenStore.getAccessTokenSilently();
+    });
+    vi.setSystemTime(Date.now() + 61_000);
+    await act(async () => wake());
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST']);
+    expect(checkSessionAction).not.toHaveBeenCalled();
+
+    rerender(
+      <AuthKitProvider accessTokenEndpoint="/api/auth/access-token" initialAuth={initialAuth}>
+        <div />
+      </AuthKitProvider>,
+    );
+    await act(async () => wake());
+    expect(checkSessionAction).toHaveBeenCalledOnce();
   });
 
   const rejectCurrentSession = async (current: string | undefined) => {

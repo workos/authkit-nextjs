@@ -82,10 +82,12 @@ export class TokenStore {
   private fastCookieConsumed = false;
   private accessTokenEndpoint: string | undefined;
 
-  // Set by AuthKitProvider. When set, tokens come from a Route Handler instead of
-  // Server Actions, whose cookie writes make Next.js clear the router cache.
   setAccessTokenEndpoint(endpoint: string | undefined) {
     this.accessTokenEndpoint = endpoint;
+  }
+
+  hasEndpointSubscriber() {
+    return Boolean(this.accessTokenEndpoint && this.sessionBinding?.userId && this.listeners.size);
   }
 
   bindSession(userId?: string, sessionId?: string) {

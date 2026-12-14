@@ -68,10 +68,6 @@ export const AuthKitProvider = ({
   initialAuth,
   accessTokenEndpoint,
 }: AuthKitProviderProps) => {
-  // Set during render: child effects (useAccessToken) run before this component's effects.
-  // Only when given, so a nested provider without the prop doesn't reset the shared store.
-  if (accessTokenEndpoint) tokenStore.setAccessTokenEndpoint(accessTokenEndpoint);
-
   const [user, setUser] = useState<User | null>(initialAuth?.user ?? null);
   const [sessionId, setSessionId] = useState<string | undefined>(initialAuth?.sessionId);
   const [organizationId, setOrganizationId] = useState<string | undefined>(initialAuth?.organizationId);
@@ -85,6 +81,13 @@ export const AuthKitProvider = ({
   const redirectingRef = useRef(false);
   const ownsTokenStore = useContext(AuthContext) === undefined;
   const userId = user?.id;
+
+  // Configure the shared transport before useAccessToken's passive effects run.
+  useLayoutEffect(() => {
+    if (!ownsTokenStore) return;
+    tokenStore.setAccessTokenEndpoint(accessTokenEndpoint);
+    return () => tokenStore.setAccessTokenEndpoint(undefined);
+  }, [ownsTokenStore, accessTokenEndpoint]);
 
   // Bind before token consumers' effects. A provider remount can replace a session
   // without any mounted useAccessToken hook seeing both identities.
@@ -225,7 +228,8 @@ export const AuthKitProvider = ({
     let active = true;
 
     const handleVisibilityChange = async () => {
-      if (visibilityChangedCalled || tokenStore.isSessionExpired()) {
+      // The token hook already checks the endpoint on wake. A Server Action can rotate the same cookie.
+      if (visibilityChangedCalled || tokenStore.isSessionExpired() || tokenStore.hasEndpointSubscriber()) {
         return;
       }
 
