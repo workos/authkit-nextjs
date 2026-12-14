@@ -149,7 +149,7 @@ export interface AuthkitOptions {
    * a total lifetime of 5 minutes or less). Set to `0` to disable.
    */
   refreshBufferSeconds?: number;
-  /** Verify the session and prepare downstream headers without exchanging the refresh token. */
+  /** Verify and forward the current session without refreshing it, setting cookies, or starting sign-in. */
   skipSessionRefresh?: boolean;
   onSessionRefreshSuccess?: (data: {
     accessToken: string;

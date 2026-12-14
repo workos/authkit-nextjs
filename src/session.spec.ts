@@ -33,7 +33,7 @@ function mockExpiredAccessToken() {
 }
 import { sealData, unsealData } from 'iron-session';
 import { User } from '@workos-inc/node';
-import { handleAuthkitHeaders } from './middleware-helpers.js';
+import { handleAuthkitHeaders, partitionAuthkitHeaders } from './middleware-helpers.js';
 
 vi.mock('jose', async () => {
   const actual = await vi.importActual<typeof import('jose')>('jose');
@@ -1820,6 +1820,37 @@ describe('session.ts', () => {
       await expect(response.json()).resolves.toEqual({});
       expect(nextCookies.get('wos-session')?.value).toBe('not-a-valid-seal');
       expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it.each(['invalid', 'unavailable'])('keeps a GET recheck read-only when verification is %s', async (status) => {
+      const seal = await sealData(
+        { ...mockSession, accessToken: await generateTestToken() },
+        { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+      );
+      const request = new NextRequest('http://localhost:3000/api/auth/access-token', {
+        headers: { cookie: `wos-session=${seal}`, 'x-workos-session-unavailable': 'true' },
+      });
+      const error = status === 'invalid' ? new errors.JWSSignatureVerificationFailed() : new TypeError('fetch failed');
+      (jwtVerify as Mock).mockRejectedValueOnce(error);
+      const refresh = vi.spyOn(workos.userManagement, 'authenticateWithRefreshToken');
+
+      const proxy = await authkit(request, { skipSessionRefresh: true });
+      const { requestHeaders, responseHeaders } = partitionAuthkitHeaders(request, proxy.headers);
+      const downstream = await headers();
+      requestHeaders.forEach((value, name) => downstream.set(name, value));
+      const response = await handleAccessToken().GET();
+
+      expect(refresh).not.toHaveBeenCalled();
+      expect(responseHeaders.getSetCookie()).toEqual([]);
+      expect(responseHeaders.has('x-workos-session-unavailable')).toBe(false);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      if (status === 'unavailable') {
+        expect(response.status).toBe(503);
+        await expect(response.json()).resolves.toEqual({ error: 'Session verification unavailable' });
+      } else {
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({});
+      }
     });
 
     it.each([20, -1])('exchanges only once across proxy and POST with %s seconds left', async (secondsLeft) => {

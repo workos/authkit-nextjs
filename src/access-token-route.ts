@@ -1,4 +1,6 @@
+import { headers } from 'next/headers';
 import { TokenRefreshError } from './errors.js';
+import { SESSION_UNAVAILABLE_HEADER } from './middleware-helpers.js';
 import { refreshSession, withAuth } from './session.js';
 
 const noStore = { 'Cache-Control': 'no-store' };
@@ -49,8 +51,8 @@ function isSameOrigin(request: Request): boolean {
  * makes Next.js re-render the page and clear the client router cache; a Route
  * Handler doesn't.
  *
- * Mount them in a route covered by the AuthKit proxy/middleware and pass its
- * path to `AuthKitProvider` as `accessTokenEndpoint`:
+ * Cover the route with `authkit(request, { skipSessionRefresh: true })` for
+ * both methods and pass its path to `AuthKitProvider` as `accessTokenEndpoint`:
  *
  * ```ts
  * // app/api/auth/access-token/route.ts
@@ -62,8 +64,10 @@ export function handleAccessToken({ onRefreshError }: AccessTokenRouteOptions = 
   POST: (request: Request) => Promise<Response>;
 } {
   return {
-    // Same as getAccessTokenAction.
     GET: async () => {
+      if ((await headers()).get(SESSION_UNAVAILABLE_HEADER) === 'true') {
+        return Response.json({ error: 'Session verification unavailable' }, { status: 503, headers: noStore });
+      }
       const { accessToken } = await withAuth();
       return Response.json({ accessToken }, { headers: noStore });
     },

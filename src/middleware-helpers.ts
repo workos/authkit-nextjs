@@ -7,6 +7,8 @@ import {
   stripPKCESetCookieHeaders,
 } from './pkce.js';
 
+export const SESSION_UNAVAILABLE_HEADER = 'x-workos-session-unavailable';
+
 /** Internal AuthKit headers - forwarded to downstream requests but never sent to browser. */
 export const AUTHKIT_REQUEST_HEADERS = [
   'x-workos-middleware',
@@ -14,6 +16,7 @@ export const AUTHKIT_REQUEST_HEADERS = [
   'x-redirect-uri',
   'x-sign-up-paths',
   'x-workos-session',
+  SESSION_UNAVAILABLE_HEADER,
 ] as const;
 
 export type AuthkitRequestHeader = (typeof AUTHKIT_REQUEST_HEADERS)[number];

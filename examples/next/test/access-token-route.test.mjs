@@ -217,6 +217,28 @@ test('proxy and route together exchange exactly once with 20 seconds left', asyn
   t.diagnostic(`refresh exchanges: ${exchanges - before}`);
 });
 
+for (const seconds of [20, -1]) {
+  test(`a GET recheck with ${seconds} seconds left does not exchange or change cookies`, async () => {
+    const before = exchanges;
+    const cookie = await sessionCookie(seconds);
+    expectedRefreshToken = undefined; // Simulate a rejected grant.
+    const rejected = await post({ Cookie: cookie });
+    assert.equal(rejected.status, 401);
+    assert.equal(exchanges - before, 1);
+
+    const recheck = await fetch(`${origin}/api/auth/access-token`, {
+      headers: { Cookie: cookie },
+      signal: AbortSignal.timeout(10_000),
+    });
+    assert.equal(recheck.status, 200);
+    assert.equal(exchanges - before, 1);
+    assert.equal(recheck.headers.getSetCookie().length, 0);
+    const body = await recheck.json();
+    if (seconds > 0) assert.ok(body.accessToken);
+    else assert.deepEqual(body, {});
+  });
+}
+
 test('the next POST uses the rotated session cookie', async () => {
   const before = exchanges;
   const first = await post({ Cookie: await sessionCookie(20) });
