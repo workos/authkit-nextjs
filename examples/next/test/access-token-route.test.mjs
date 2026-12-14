@@ -32,6 +32,7 @@ let api;
 let origin;
 let privateKey;
 let exchanges = 0;
+let expectedRefreshToken;
 
 async function token(seconds) {
   const now = Math.floor(Date.now() / 1000);
@@ -44,8 +45,9 @@ async function token(seconds) {
 }
 
 async function sessionCookie(seconds) {
+  expectedRefreshToken = 'fake-refresh-token';
   const value = await sealData(
-    { accessToken: await token(seconds), refreshToken: 'fake-refresh-token', user },
+    { accessToken: await token(seconds), refreshToken: expectedRefreshToken, user },
     { password },
   );
   return `wos-session=${value}`;
@@ -114,9 +116,12 @@ before(async () => {
       const body = JSON.parse(Buffer.concat(chunks).toString());
       if (body.grant_type === 'refresh_token' && body.client_id === clientId) {
         exchanges++;
-        response.end(
-          JSON.stringify({ user, access_token: await token(3600), refresh_token: 'fake-rotated-refresh-token' }),
-        );
+        if (body.refresh_token !== expectedRefreshToken) {
+          response.writeHead(400).end(JSON.stringify({ error: 'invalid_grant' }));
+          return;
+        }
+        expectedRefreshToken = `fake-rotated-refresh-token-${exchanges}`;
+        response.end(JSON.stringify({ user, access_token: await token(3600), refresh_token: expectedRefreshToken }));
         return;
       }
     }
@@ -210,4 +215,17 @@ test('proxy and route together exchange exactly once with 20 seconds left', asyn
   assert.equal(exchanges - before, 1);
   assert.equal(response.headers.getSetCookie().filter((cookie) => cookie.startsWith('wos-session=')).length, 1);
   t.diagnostic(`refresh exchanges: ${exchanges - before}`);
+});
+
+test('the next POST uses the rotated session cookie', async () => {
+  const before = exchanges;
+  const first = await post({ Cookie: await sessionCookie(20) });
+  assert.equal(first.status, 200);
+  const setCookie = first.headers.getSetCookie().find((cookie) => cookie.startsWith('wos-session='));
+  assert.ok(setCookie);
+
+  const second = await post({ Cookie: setCookie.split(';')[0] });
+  assert.equal(second.status, 200, 'the stub rejected the refresh token in the replacement cookie');
+  assert.ok((await second.json()).accessToken);
+  assert.equal(exchanges - before, 2);
 });
