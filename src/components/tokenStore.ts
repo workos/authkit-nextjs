@@ -498,8 +498,10 @@ export class TokenStore {
       if (!token) throw new SessionExpiredError();
       if (this.wakeCheck !== check || token === this.state.token) return;
       const current = this.parseToken(token);
-      const previous = this.parseToken(this.state.token);
-      if (!current || current.timeUntilExpiry <= 0 || (previous && current.payload.iat < previous.payload.iat)) return;
+      if (!current || current.timeUntilExpiry <= 0) return;
+      const issuedAt = current.payload.iat;
+      const previousIssuedAt = this.parseToken(this.state.token)?.payload.iat;
+      if (issuedAt !== undefined && previousIssuedAt !== undefined && issuedAt < previousIssuedAt) return;
 
       this.setState({ token, error: null });
       if (this.wakeCheck === check) this.scheduleRefresh(current.timeUntilExpiry);
