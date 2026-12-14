@@ -432,6 +432,27 @@ describe('AuthKitProvider endpoint recovery', () => {
     expect(recover).not.toHaveBeenCalled();
   });
 
+  it.each(['current', 'previous'])('waits for a remount to bind the %s session before recovery', async (sessionId) => {
+    const { rerender } = render(provider('previous'));
+    await rejectCurrentSession(jwt('previous', 29));
+
+    const auth = Promise.withResolvers<{ user: { id: string }; sessionId: string }>();
+    (getAuthAction as Mock).mockReturnValueOnce(auth.promise);
+    rerender(
+      <AuthKitProvider key="loading" accessTokenEndpoint="/api/auth/access-token" onSessionExpired={recover}>
+        <div />
+      </AuthKitProvider>,
+    );
+
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(recover).not.toHaveBeenCalled();
+    await act(async () => {
+      auth.resolve({ user: { id: 'fake-user' }, sessionId });
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recover).toHaveBeenCalledTimes(sessionId === 'previous' ? 1 : 0);
+  });
+
   it.each([200, 401])('ignores a late POST %s after rebind without aborting the request', async (status) => {
     const { rerender } = render(provider('previous'));
     const previous = jwt('previous', 90);

@@ -194,7 +194,7 @@ export const AuthKitProvider = ({
   }, [onSessionExpired]);
 
   useEffect(() => {
-    if (onSessionExpired === false || !ownsTokenStore) return;
+    if (onSessionExpired === false || !ownsTokenStore || loading) return;
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     const recoverIfVisible = () => {
@@ -213,7 +213,7 @@ export const AuthKitProvider = ({
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', recoverIfVisible);
     };
-  }, [onSessionExpired, ownsTokenStore, recoverSession]);
+  }, [onSessionExpired, ownsTokenStore, loading, recoverSession]);
 
   useEffect(() => {
     // Return early if the session expired checks are disabled.
