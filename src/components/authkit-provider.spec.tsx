@@ -328,9 +328,9 @@ describe('AuthKitProvider', () => {
 });
 
 describe('AuthKitProvider endpoint recovery', () => {
-  const jwt = (sid: string, seconds: number) => {
+  const jwt = (sid: string | undefined, seconds: number, sub = 'fake-user') => {
     const now = Math.floor(Date.now() / 1000);
-    return `eyJhbGciOiJIUzI1NiJ9.${btoa(JSON.stringify({ sid, iat: now, exp: now + seconds }))}.fake`;
+    return `eyJhbGciOiJIUzI1NiJ9.${btoa(JSON.stringify({ sid, sub, iat: now, exp: now + seconds }))}.fake`;
   };
   const json = (status: number, accessToken?: string) => Response.json({ accessToken }, { status });
   const fetchMock = vi.fn<typeof fetch>();
@@ -417,6 +417,48 @@ describe('AuthKitProvider endpoint recovery', () => {
     );
     await act(async () => wake());
     expect(checkSessionAction).toHaveBeenCalledOnce();
+  });
+
+  it('does not mistake an uncached JWT for a rotation after a manual refresh fails', async () => {
+    render(provider('current'));
+    const unchanged = jwt('current', 90);
+    fetchMock.mockResolvedValueOnce(json(401)).mockResolvedValueOnce(json(200, unchanged));
+
+    await expect(tokenStore.refreshToken()).rejects.toThrow('Session expired');
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'GET']);
+    expect(tokenStore.getSnapshot().token).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(89_999);
+    expect(recover).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(recover).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['GET', 'POST'])('never publishes a different session from a successful %s', async (method) => {
+    render(provider('current'));
+    const other = jwt('other', 3600);
+    const published: (string | undefined)[] = [];
+    const unsubscribe = tokenStore.subscribe(() => published.push(tokenStore.getSnapshot().token));
+    fetchMock.mockResolvedValueOnce(json(200, other));
+
+    const read = method === 'GET' ? tokenStore.getAccessTokenSilently() : tokenStore.refreshToken();
+    await expect(read).rejects.toThrow('Session expired');
+    expect(published).not.toContain(other);
+    expect(tokenStore.getSnapshot().token).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recover).toHaveBeenCalledOnce();
+    unsubscribe();
+  });
+
+  it('rejects a different user even when the returned JWT has no session id', async () => {
+    render(provider('current'));
+    fetchMock.mockResolvedValueOnce(json(200, jwt(undefined, 3600, 'other-user')));
+
+    await expect(tokenStore.getAccessToken()).rejects.toThrow('Session expired');
+    expect(tokenStore.getSnapshot().token).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recover).toHaveBeenCalledOnce();
   });
 
   const rejectCurrentSession = async (current: string | undefined) => {

@@ -132,9 +132,28 @@ export class TokenStore {
     this.recoveryListeners.forEach((listener) => listener());
   }
 
+  private assertMatchingSession(token: string | undefined) {
+    if (!token) return;
+    let payload;
+    try {
+      payload = decodeJwt(token).payload;
+    } catch {
+      return; // Opaque tokens have no client-readable session identity.
+    }
+
+    const previous = this.parseToken(this.state.token)?.payload;
+    const sessionId = this.sessionBinding?.sessionId ?? previous?.sid;
+    const userId = this.sessionBinding?.userId ?? previous?.sub;
+    const differentSession = sessionId && payload?.sid && payload.sid !== sessionId;
+    const differentUser = userId && payload?.sub && payload.sub !== userId;
+    if (differentSession || differentUser) throw new SessionExpiredError();
+  }
+
   private async fetchAccessToken(): Promise<string | undefined> {
     if (!this.accessTokenEndpoint) return getAccessTokenAction();
-    return requestAccessTokenEndpoint(this.accessTokenEndpoint, 'GET');
+    const token = await requestAccessTokenEndpoint(this.accessTokenEndpoint, 'GET');
+    this.assertMatchingSession(token);
+    return token;
   }
 
   private async fetchRefreshedAccessToken(): Promise<string | undefined> {
@@ -156,19 +175,16 @@ export class TokenStore {
 
       // A separate request can see a session cookie another tab rotated during the POST.
       // Let recheck failures propagate: an outage can't confirm the session expired.
-      const token = await requestAccessTokenEndpoint(endpoint, 'GET');
-      const previous = this.parseToken(previousToken);
+      const token = await this.fetchAccessToken();
+      if (!token) throw error;
       const current = this.parseToken(token);
-      const sessionId = this.sessionBinding?.sessionId ?? previous?.payload.sid;
-      const currentId = current?.payload.sid;
-      const sessionChanged = sessionId !== undefined && currentId !== undefined && currentId !== sessionId;
-      if (token && token !== previousToken && current && !current.isExpiring && !sessionChanged) {
-        return token;
-      }
+      // A matching session alone doesn't prove that another tab rotated the token.
+      if (previousToken && token !== previousToken && current && !current.isExpiring) return token;
 
-      const expiresAt = !token || sessionChanged ? undefined : previous?.expiresAt;
-      throw new SessionExpiredError(expiresAt === undefined ? undefined : expiresAt * 1000);
+      const rejected = previousToken ? this.parseToken(previousToken) : current;
+      throw new SessionExpiredError(rejected ? rejected.expiresAt * 1000 : undefined);
     }
+    this.assertMatchingSession(refreshed);
     if (!refreshed && hadSession) throw new SessionExpiredError();
     return refreshed;
   }
