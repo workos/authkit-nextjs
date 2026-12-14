@@ -136,20 +136,18 @@ export class TokenStore {
       if (!(error instanceof SessionExpiredError) || generation !== this.sessionGeneration) throw error;
 
       // A separate request can see a session cookie another tab rotated during the POST.
-      const recheck = await requestAccessTokenEndpoint(endpoint, 'GET')
-        .then((token) => ({ token }))
-        .catch(() => undefined);
+      // Let recheck failures propagate: an outage can't confirm the session expired.
+      const token = await requestAccessTokenEndpoint(endpoint, 'GET');
       const previous = this.parseToken(previousToken);
-      const current = this.parseToken(recheck?.token);
+      const current = this.parseToken(token);
       const sessionId = this.sessionBinding?.sessionId ?? previous?.payload.sid;
       const currentId = current?.payload.sid;
       const sessionChanged = sessionId !== undefined && currentId !== undefined && currentId !== sessionId;
-      if (recheck?.token && recheck.token !== previousToken && current && !current.isExpiring && !sessionChanged) {
-        return recheck.token;
+      if (token && token !== previousToken && current && !current.isExpiring && !sessionChanged) {
+        return token;
       }
 
-      const noSession = recheck !== undefined && !recheck.token;
-      const expiresAt = noSession || sessionChanged ? undefined : previous?.expiresAt;
+      const expiresAt = !token || sessionChanged ? undefined : previous?.expiresAt;
       throw new SessionExpiredError(expiresAt === undefined ? undefined : expiresAt * 1000);
     }
     if (!refreshed && hadSession) throw new SessionExpiredError();

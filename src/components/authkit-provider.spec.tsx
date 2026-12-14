@@ -403,6 +403,26 @@ describe('AuthKitProvider endpoint recovery', () => {
     expect(tokenStore.getSnapshot().token).toBe(token);
   });
 
+  it.each(['503', 'network error'])('retries after a session recheck fails with a %s', async (failure) => {
+    render(provider('previous'));
+    const token = jwt('previous', 29);
+    const fresh = jwt('previous', 3600);
+    fetchMock.mockResolvedValueOnce(json(200, token)).mockResolvedValueOnce(json(401));
+    if (failure === '503') fetchMock.mockResolvedValueOnce(json(503));
+    else fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    fetchMock.mockResolvedValueOnce(json(200, fresh));
+
+    await expect(tokenStore.getAccessTokenSilently()).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(recover).not.toHaveBeenCalled();
+    expect(tokenStore.getSnapshot().token).toBe(token);
+
+    await vi.advanceTimersByTimeAsync(300_000 - 29_000);
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'POST', 'GET', 'POST']);
+    expect(tokenStore.getSnapshot()).toMatchObject({ token: fresh, error: null });
+    expect(recover).not.toHaveBeenCalled();
+  });
+
   it('cancels pending expiry recovery when the provider binds a new session', async () => {
     const { rerender } = render(provider('previous'));
     await rejectCurrentSession(jwt('previous', 29));
