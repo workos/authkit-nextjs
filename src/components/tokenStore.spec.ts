@@ -409,6 +409,56 @@ describe('tokenStore', () => {
       expect(tokenStore.getSnapshot().token).toBe(newToken);
     });
 
+    it('adopts a rotated token on wake and replaces the old refresh timer', async () => {
+      tokenStore.bindSession('u', 's');
+      fetchMock.mockResolvedValueOnce(respond(200, { accessToken: jwt(now() + 90) }));
+      await tokenStore.getAccessTokenSilently();
+      await vi.advanceTimersByTimeAsync(10_000);
+      const rotated = jwt(now() + 360);
+      fetchMock.mockResolvedValueOnce(respond(200, { accessToken: rotated }));
+
+      await tokenStore.checkSessionOnWake();
+      await expect(tokenStore.getAccessToken()).resolves.toBe(rotated);
+      expect(tokenStore.getSnapshot().token).toBe(rotated);
+      await vi.advanceTimersByTimeAsync(299_999); // The longer token now uses the 60-second buffer.
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      fetchMock.mockResolvedValueOnce(respond(200, { accessToken: jwt(now() + 3600) }));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchMock.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'GET', 'POST']);
+    });
+
+    it('ignores an older same-session token on wake', async () => {
+      const older = jwt(now() + 3600);
+      await vi.advanceTimersByTimeAsync(1000);
+      const current = jwt(now() + 90);
+      fetchMock
+        .mockResolvedValueOnce(respond(200, { accessToken: current }))
+        .mockResolvedValueOnce(respond(200, { accessToken: older }));
+
+      await tokenStore.getAccessTokenSilently();
+      await tokenStore.checkSessionOnWake();
+      expect(tokenStore.getSnapshot().token).toBe(current);
+    });
+
+    it('does not let a slow wake GET overwrite a newer manual refresh', async () => {
+      tokenStore.bindSession('u', 's');
+      const delayed = Promise.withResolvers<Response>();
+      const latest = jwt(now() + 3600);
+      fetchMock
+        .mockResolvedValueOnce(respond(200, { accessToken: jwt(now() + 90) }))
+        .mockReturnValueOnce(delayed.promise)
+        .mockResolvedValueOnce(respond(200, { accessToken: latest }));
+      await tokenStore.getAccessTokenSilently();
+      const wake = tokenStore.checkSessionOnWake();
+      await expect(tokenStore.refreshToken()).resolves.toBe(latest);
+      delayed.resolve(respond(200, { accessToken: jwt(now() + 120) }));
+      await wake;
+
+      expect(tokenStore.getSnapshot().token).toBe(latest);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+
     it('stops automatic retries after a rejected grant and an unchanged session', async () => {
       const stale = jwt(now() + 90);
       fetchMock

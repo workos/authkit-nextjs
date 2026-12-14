@@ -494,7 +494,15 @@ export class TokenStore {
     const check = this.fetchAccessToken();
     this.wakeCheck = check;
     try {
-      if (!(await check)) throw new SessionExpiredError();
+      const token = await check;
+      if (!token) throw new SessionExpiredError();
+      if (this.wakeCheck !== check || token === this.state.token) return;
+      const current = this.parseToken(token);
+      const previous = this.parseToken(this.state.token);
+      if (!current || current.timeUntilExpiry <= 0 || (previous && current.payload.iat < previous.payload.iat)) return;
+
+      this.setState({ token, error: null });
+      if (this.wakeCheck === check) this.scheduleRefresh(current.timeUntilExpiry);
     } catch (error) {
       // Transient failures leave the existing token and refresh schedule alone.
       if (this.wakeCheck === check && error instanceof SessionExpiredError) this.expireSession(error);
