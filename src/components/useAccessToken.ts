@@ -67,12 +67,9 @@ export function useAccessToken(): UseAccessTokenReturn {
     // Check if getAccessTokenSilently will actually fetch (not just return cached)
     const currentToken = tokenStore.getSnapshot().token;
     const tokenData = currentToken ? tokenStore.parseToken(currentToken) : null;
-    const willActuallyFetch = !currentToken || (tokenData && tokenData.isExpiring);
-
-    // Only show loading if we're actually going to fetch
-    if (willActuallyFetch) {
-      setIsInitialTokenLoading(true);
-    }
+    const willActuallyFetch = !currentToken || tokenData?.isExpiring === true;
+    setIsInitialTokenLoading(willActuallyFetch);
+    let active = true;
 
     /* istanbul ignore next */
     tokenStore
@@ -81,11 +78,12 @@ export function useAccessToken(): UseAccessTokenReturn {
         // Error is handled in the store
       })
       .finally(() => {
-        // Only clear loading if we were actually loading
-        if (willActuallyFetch) {
-          setIsInitialTokenLoading(false);
-        }
+        if (active && willActuallyFetch) setIsInitialTokenLoading(false);
       });
+
+    return () => {
+      active = false;
+    };
   }, [userId, sessionId]);
 
   useEffect(() => {
