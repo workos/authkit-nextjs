@@ -89,7 +89,13 @@ export class TokenStore {
   private accessTokenEndpoint: string | undefined;
 
   setAccessTokenEndpoint(endpoint: string | undefined) {
+    const previous = this.accessTokenEndpoint;
     this.accessTokenEndpoint = endpoint;
+    if (previous && previous !== endpoint) {
+      // Invalidate completions, not the session: an in-flight POST may still rotate its cookie.
+      this.detachRequests();
+      if (this.state.loading) this.setState({ loading: false });
+    }
   }
 
   hasEndpointSubscriber() {
@@ -386,10 +392,13 @@ export class TokenStore {
   }
 
   private invalidateSession() {
-    // Session changes detach pending reads, which may still finish on either transport.
-    this.sessionGeneration++;
+    this.detachRequests();
     this.sessionExpired = false;
     this.setSessionRecoveryAt(undefined);
+  }
+
+  private detachRequests() {
+    this.sessionGeneration++;
     this.refreshPromise = null;
     this.wakeCheck = undefined;
     this.clearRefreshTimer();

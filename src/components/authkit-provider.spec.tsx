@@ -389,6 +389,72 @@ describe('AuthKitProvider endpoint recovery', () => {
     return null;
   }
 
+  it.each([
+    ['GET', 200],
+    ['GET', 503],
+    ['POST', 200],
+    ['POST', 401],
+  ] as const)('detaches a late %s %i when the endpoint provider unmounts', async (method, status) => {
+    const delayed = Promise.withResolvers<Response>();
+    const initial = method === 'POST' ? jwt('current', 3600) : undefined;
+    if (initial) fetchMock.mockResolvedValueOnce(json(200, initial));
+    fetchMock.mockReturnValueOnce(delayed.promise);
+    const { unmount } = render(
+      <AuthKitProvider
+        initialAuth={{ user: { id: 'fake-user' } as User, sessionId: 'current' }}
+        accessTokenEndpoint="/api/auth/access-token"
+      >
+        <TokenConsumer />
+      </AuthKitProvider>,
+    );
+    if (initial) {
+      await act(async () => {
+        await tokenStore.getAccessTokenSilently();
+      });
+    }
+    let pending!: Promise<string | undefined>;
+    act(() => {
+      pending = method === 'POST' ? tokenStore.refreshToken() : tokenStore.getAccessTokenSilently();
+    });
+    const request = fetchMock.mock.calls.at(-1)?.[1];
+    expect(request?.method).toBe(method);
+    unmount();
+    expect(request?.signal?.aborted).not.toBe(true);
+    delayed.resolve(json(status, jwt('current', 90)));
+    await Promise.allSettled([pending]);
+
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(getAccessTokenAction).not.toHaveBeenCalled();
+    expect(refreshAccessTokenAction).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(initial ? 2 : 1);
+    await expect(pending).resolves.toBeUndefined();
+    expect(tokenStore.getSnapshot()).toEqual({ token: initial, loading: false, error: null });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('restarts a pending read on the new transport when the consumer stays mounted', async () => {
+    const delayed = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(delayed.promise);
+    const initialAuth = { user: { id: 'fake-user' } as User, sessionId: 'current' };
+    const { rerender } = render(
+      <AuthKitProvider accessTokenEndpoint="/api/auth/access-token" initialAuth={initialAuth}>
+        <TokenConsumer />
+      </AuthKitProvider>,
+    );
+    const fresh = jwt('current', 90);
+    vi.mocked(getAccessTokenAction).mockResolvedValueOnce(fresh);
+    await act(async () => {
+      rerender(
+        <AuthKitProvider initialAuth={initialAuth}>
+          <TokenConsumer />
+        </AuthKitProvider>,
+      );
+    });
+    await act(async () => delayed.resolve(json(200, jwt('current', 3600))));
+    expect(getAccessTokenAction).toHaveBeenCalledOnce();
+    expect(tokenStore.getSnapshot().token).toBe(fresh);
+  });
+
   it.each([200, 401, 503])('checks a fresh session only once on wake (GET %i)', async (status) => {
     const token = jwt('current', 3600);
     fetchMock.mockResolvedValueOnce(json(200, token)).mockResolvedValueOnce(json(status));

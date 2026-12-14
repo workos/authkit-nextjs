@@ -41,7 +41,11 @@ type AuthContextType = {
   ) => Promise<Omit<UserInfo, 'accessToken'> | { error: string }>;
 };
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const AuthContext = createContext<(AuthContextType & { accessTokenEndpoint?: string }) | undefined>(undefined);
+
+export function useAccessTokenEndpoint() {
+  return useContext(AuthContext)?.accessTokenEndpoint;
+}
 
 interface AuthKitProviderProps {
   children: ReactNode;
@@ -79,7 +83,8 @@ export const AuthKitProvider = ({
   const [impersonator, setImpersonator] = useState<Impersonator | undefined>(initialAuth?.impersonator);
   const [loading, setLoading] = useState(!initialAuth);
   const redirectingRef = useRef(false);
-  const ownsTokenStore = useContext(AuthContext) === undefined;
+  const parent = useContext(AuthContext);
+  const ownsTokenStore = parent === undefined;
   const userId = user?.id;
 
   // Configure the shared transport before useAccessToken's passive effects run.
@@ -274,6 +279,7 @@ export const AuthKitProvider = ({
   return (
     <AuthContext.Provider
       value={{
+        accessTokenEndpoint: parent ? parent.accessTokenEndpoint : accessTokenEndpoint,
         user,
         sessionId,
         organizationId,

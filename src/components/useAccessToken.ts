@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useAuth } from './authkit-provider.js';
+import { useAccessTokenEndpoint, useAuth } from './authkit-provider.js';
 import { tokenStore } from './tokenStore.js';
 
 export interface UseAccessTokenReturn {
@@ -36,6 +36,7 @@ export interface UseAccessTokenReturn {
  */
 export function useAccessToken(): UseAccessTokenReturn {
   const { user, sessionId } = useAuth();
+  const endpoint = useAccessTokenEndpoint();
   const userId = user?.id;
   const userRef = useRef(user);
   userRef.current = user;
@@ -84,7 +85,7 @@ export function useAccessToken(): UseAccessTokenReturn {
     return () => {
       active = false;
     };
-  }, [userId, sessionId]);
+  }, [userId, sessionId, endpoint]);
 
   useEffect(() => {
     if (!user || typeof document === 'undefined') {
