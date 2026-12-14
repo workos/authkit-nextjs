@@ -735,6 +735,8 @@ export default async function proxy(request: NextRequest) {
 }
 ```
 
+When the provider detects a different user or session, it cancels pending refresh POSTs from the previous session. This cannot undo a cookie the browser has already accepted or prevent a late response from overwriting a sign-in in another tab before this tab detects the switch.
+
 Pass `handleAccessToken({ onRefreshError })` to report the original error through your own logger. Without a callback, or if it fails, AuthKit logs only a generic warning. The client response is generic either way.
 
 ##### Security Considerations

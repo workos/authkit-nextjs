@@ -15,8 +15,12 @@ class SessionExpiredError extends Error {
   }
 }
 
-async function requestAccessTokenEndpoint(endpoint: string, method: 'GET' | 'POST'): Promise<string | undefined> {
-  const response = await fetch(endpoint, { method, cache: 'no-store', credentials: 'same-origin' });
+async function requestAccessTokenEndpoint(
+  endpoint: string,
+  method: 'GET' | 'POST',
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const response = await fetch(endpoint, { method, cache: 'no-store', credentials: 'same-origin', signal });
   if (method === 'POST' && response.status === 401) {
     throw new SessionExpiredError();
   }
@@ -75,6 +79,7 @@ export class TokenStore {
   private refreshPromise: Promise<string | undefined> | null = null;
   private sessionGeneration = 0;
   private sessionBinding: { userId?: string; sessionId?: string } | undefined;
+  private pendingPosts = new Set<{ userId?: string; sessionId?: string; controller: AbortController }>();
   private sessionExpired = false;
   private sessionRecoveryAt: number | undefined;
   private recoveryListeners = new Set<() => void>();
@@ -91,6 +96,14 @@ export class TokenStore {
   }
 
   bindSession(userId?: string, sessionId?: string) {
+    // Compare with the identity at POST time, even across a temporary unbind.
+    // Cancelling a same-session rotation could lose its replacement cookie.
+    for (const post of this.pendingPosts) {
+      const differentUser = userId && post.userId && userId !== post.userId;
+      const differentSession = sessionId && post.sessionId && sessionId !== post.sessionId;
+      if (differentUser || differentSession) post.controller.abort();
+    }
+
     const previous = this.sessionBinding;
     this.sessionBinding = { userId, sessionId };
     if (previous && (previous.userId !== userId || previous.sessionId !== sessionId)) this.clearToken();
@@ -131,9 +144,13 @@ export class TokenStore {
     const generation = this.sessionGeneration;
     const previousToken = this.state.token;
     const hadSession = Boolean(previousToken || this.sessionBinding?.userId);
+    const post = { ...this.sessionBinding, controller: new AbortController() };
+    this.pendingPosts.add(post);
     let refreshed: string | undefined;
     try {
-      refreshed = await requestAccessTokenEndpoint(endpoint, 'POST');
+      refreshed = await requestAccessTokenEndpoint(endpoint, 'POST', post.controller.signal).finally(() => {
+        this.pendingPosts.delete(post);
+      });
     } catch (error) {
       if (!(error instanceof SessionExpiredError) || generation !== this.sessionGeneration) throw error;
 

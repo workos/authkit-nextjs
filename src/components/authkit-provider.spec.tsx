@@ -335,10 +335,10 @@ describe('AuthKitProvider endpoint recovery', () => {
   const json = (status: number, accessToken?: string) => Response.json({ accessToken }, { status });
   const fetchMock = vi.fn<typeof fetch>();
   const recover = vi.fn();
-  const provider = (sessionId: string) => (
+  const provider = (sessionId: string, userId = 'fake-user') => (
     <AuthKitProvider
       key={sessionId}
-      initialAuth={{ user: { id: 'fake-user' } as User, sessionId }}
+      initialAuth={{ user: { id: userId } as User, sessionId }}
       accessTokenEndpoint="/api/auth/access-token"
       onSessionExpired={recover}
     >
@@ -514,7 +514,30 @@ describe('AuthKitProvider endpoint recovery', () => {
     expect(recover).toHaveBeenCalledTimes(sessionId === 'previous' ? 1 : 0);
   });
 
-  it.each([200, 401])('ignores a late POST %s after rebind without aborting the request', async (status) => {
+  it.each(['user', 'session'])('aborts a pending POST on a confirmed %s switch', async (change) => {
+    const { rerender } = render(provider('previous'));
+    const delayed = Promise.withResolvers<Response>();
+    fetchMock.mockReturnValueOnce(delayed.promise);
+    const oldPost = tokenStore.refreshToken();
+    const signal = fetchMock.mock.calls[0][1]?.signal;
+
+    if (change === 'user') {
+      rerender(<div />);
+      tokenStore.bindSession(); // An intermediate unbind is not itself a confirmed switch.
+      expect(signal?.aborted).not.toBe(true);
+      rerender(provider('previous', 'different-user'));
+    } else {
+      rerender(provider('current'));
+    }
+    expect(signal?.aborted).toBe(true);
+    delayed.reject(signal?.reason);
+    await expect(oldPost).resolves.toBeUndefined();
+    expect(tokenStore.getSnapshot().error).toBeNull();
+    expect(recover).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([200, 401])('ignores a late POST %s after a same-session remount without aborting it', async (status) => {
     const { rerender } = render(provider('previous'));
     const previous = jwt('previous', 90);
     fetchMock.mockResolvedValueOnce(json(200, previous));
@@ -533,8 +556,11 @@ describe('AuthKitProvider endpoint recovery', () => {
     );
     const oldPost = tokenStore.refreshToken();
 
-    rerender(provider('current'));
-    const current = jwt('current', 90);
+    rerender(<div />);
+    tokenStore.bindSession();
+    rerender(provider('previous'));
+    expect(fetchMock.mock.calls[1][1]?.signal?.aborted).toBe(false);
+    const current = jwt('previous', 90);
     fetchMock.mockResolvedValueOnce(json(200, current));
     const newRead = tokenStore.getAccessTokenSilently();
     expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -548,7 +574,7 @@ describe('AuthKitProvider endpoint recovery', () => {
     expect(tokenStore.getSnapshot().token).toBe(current);
     expect(fetchMock).toHaveBeenCalledTimes(3);
 
-    const fresh = jwt('current', 3600);
+    const fresh = jwt('previous', 3600);
     fetchMock.mockResolvedValueOnce(json(200, fresh));
     await expect(tokenStore.refreshToken()).resolves.toBe(fresh);
     expect(fetchMock).toHaveBeenLastCalledWith('/api/auth/access-token', expect.objectContaining({ method: 'POST' }));
