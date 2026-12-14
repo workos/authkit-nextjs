@@ -21,7 +21,7 @@ async function requestAccessTokenEndpoint(
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   const response = await fetch(endpoint, { method, cache: 'no-store', credentials: 'same-origin', signal });
-  if (method === 'POST' && response.status === 401) {
+  if (response.status === 401) {
     throw new SessionExpiredError();
   }
   // Non-JSON (e.g. an HTML sign-in page after a redirect) is an error, so the stale token is kept and retried.
@@ -77,6 +77,7 @@ export class TokenStore {
 
   private listeners = new Set<() => void>();
   private refreshPromise: Promise<string | undefined> | null = null;
+  private wakeCheck?: Promise<string | undefined>;
   private sessionGeneration = 0;
   private sessionBinding: { userId?: string; sessionId?: string } | undefined;
   private pendingPosts = new Set<{ userId?: string; sessionId?: string; controller: AbortController }>();
@@ -205,10 +206,7 @@ export class TokenStore {
     }
     return () => {
       this.listeners.delete(listener);
-      if (this.listeners.size === 0 && this.refreshTimeout) {
-        clearTimeout(this.refreshTimeout);
-        this.refreshTimeout = undefined;
-      }
+      if (this.listeners.size === 0) this.clearRefreshTimer();
     };
   };
 
@@ -225,12 +223,13 @@ export class TokenStore {
     this.notify();
   }
 
-  private scheduleRefresh(timeUntilExpiry?: number, minimumDelaySeconds = MIN_REFRESH_DELAY_SECONDS) {
-    if (this.refreshTimeout) {
-      clearTimeout(this.refreshTimeout);
-      this.refreshTimeout = undefined;
-    }
+  private clearRefreshTimer() {
+    clearTimeout(this.refreshTimeout);
+    this.refreshTimeout = undefined;
+  }
 
+  private scheduleRefresh(timeUntilExpiry?: number, minimumDelaySeconds = MIN_REFRESH_DELAY_SECONDS) {
+    this.clearRefreshTimer();
     if (this.sessionExpired) return;
 
     const delay =
@@ -392,9 +391,37 @@ export class TokenStore {
     this.sessionExpired = false;
     this.setSessionRecoveryAt(undefined);
     this.refreshPromise = null;
-    if (this.refreshTimeout) {
-      clearTimeout(this.refreshTimeout);
-      this.refreshTimeout = undefined;
+    this.wakeCheck = undefined;
+    this.clearRefreshTimer();
+  }
+
+  private expireSession(error: SessionExpiredError) {
+    const needsRecovery = !this.sessionExpired;
+    this.sessionExpired = true;
+    this.clearRefreshTimer();
+    this.setState({ token: undefined, loading: false, error });
+    if (needsRecovery && this.sessionExpired) this.setSessionRecoveryAt(error.recoverAt);
+  }
+
+  async checkSessionOnWake() {
+    if (this.sessionExpired || this.refreshPromise) return;
+    if (!this.accessTokenEndpoint || !this.state.token || this.parseToken(this.state.token)?.isExpiring) {
+      await this.getAccessTokenSilently();
+      return;
+    }
+
+    // A cached token can't tell us whether another tab signed out. Don't let a
+    // read-only check satisfy a concurrent manual refresh or replace its result.
+    if (this.wakeCheck) return;
+    const check = this.fetchAccessToken();
+    this.wakeCheck = check;
+    try {
+      if (!(await check)) throw new SessionExpiredError();
+    } catch (error) {
+      // Transient failures leave the existing token and refresh schedule alone.
+      if (this.wakeCheck === check && error instanceof SessionExpiredError) this.expireSession(error);
+    } finally {
+      if (this.wakeCheck === check) this.wakeCheck = undefined;
     }
   }
 
@@ -475,6 +502,7 @@ export class TokenStore {
       return this.refreshPromise;
     }
 
+    this.wakeCheck = undefined;
     const previousToken = this.state.token;
     const generation = this.sessionGeneration;
     const isCurrentSession = () => generation === this.sessionGeneration;
@@ -554,19 +582,12 @@ export class TokenStore {
         return token;
       } catch (error) {
         if (!isCurrentSession()) return undefined;
-        const rejected = error instanceof SessionExpiredError;
-        const needsRecovery = rejected && !this.sessionExpired;
-        if (rejected) this.sessionExpired = true;
-        this.setState({
-          // Keep the previous token only for retryable failures.
-          ...(rejected ? { token: undefined } : {}),
-          loading: false,
-          error: error instanceof Error ? error : new Error(String(error)),
-        });
-
-        if (!isCurrentSession()) return undefined;
-        this.scheduleRefresh(); // Clears the existing timer and only retries non-terminal failures.
-        if (needsRecovery) this.setSessionRecoveryAt(error.recoverAt);
+        if (error instanceof SessionExpiredError) {
+          this.expireSession(error);
+        } else {
+          this.setState({ loading: false, error: error instanceof Error ? error : new Error(String(error)) });
+          if (isCurrentSession()) this.scheduleRefresh();
+        }
 
         throw error;
       } finally {

@@ -93,7 +93,7 @@ export function useAccessToken(): UseAccessTokenReturn {
 
     /* istanbul ignore next */
     const refreshIfNeeded = () => {
-      tokenStore.getAccessTokenSilently().catch(() => {
+      tokenStore.checkSessionOnWake().catch(() => {
         // Error is handled in the store
       });
     };

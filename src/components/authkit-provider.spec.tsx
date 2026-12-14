@@ -384,11 +384,42 @@ describe('AuthKitProvider endpoint recovery', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  function TokenConsumer() {
+    useAccessToken();
+    return null;
+  }
+
+  it.each([200, 401, 503])('checks a fresh session only once on wake (GET %i)', async (status) => {
+    const token = jwt('current', 3600);
+    fetchMock.mockResolvedValueOnce(json(200, token)).mockResolvedValueOnce(json(status));
+    render(
+      <AuthKitProvider
+        initialAuth={{ user: { id: 'fake-user' } as User, sessionId: 'current' }}
+        accessTokenEndpoint="/api/auth/access-token"
+        onSessionExpired={recover}
+      >
+        <TokenConsumer />
+        <TokenConsumer />
+      </AuthKitProvider>,
+    );
+    await act(async () => {
+      await tokenStore.getAccessTokenSilently();
+    });
+    expect(tokenStore.getSnapshot().token).toBe(token);
+
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET']);
+    expect(checkSessionAction).not.toHaveBeenCalled();
+    expect(recover).toHaveBeenCalledTimes(status === 503 ? 0 : 1);
+    expect(tokenStore.getSnapshot().token).toBe(status === 503 ? token : undefined);
+  });
+
   it.each(['focus', 'visibilitychange'])('lets an active token hook handle %s alone', async (event) => {
-    function TokenConsumer() {
-      useAccessToken();
-      return null;
-    }
     const initialAuth = { user: { id: 'fake-user' } as User, sessionId: 'current' };
     const wake = () => {
       const target = event === 'focus' ? window : document;
