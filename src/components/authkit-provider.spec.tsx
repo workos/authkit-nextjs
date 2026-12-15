@@ -328,8 +328,8 @@ describe('AuthKitProvider', () => {
 });
 
 describe('AuthKitProvider endpoint recovery', () => {
-  const jwt = (sid: string | undefined, seconds: number, sub = 'fake-user') => {
-    const now = Math.floor(Date.now() / 1000);
+  const jwt = (sid: string | undefined, seconds: number, sub = 'fake-user', skew = 0) => {
+    const now = Math.floor(Date.now() / 1000) + skew;
     return `eyJhbGciOiJIUzI1NiJ9.${btoa(JSON.stringify({ sid, sub, iat: now, exp: now + seconds }))}.fake`;
   };
   const json = (status: number, accessToken?: string) => Response.json({ accessToken }, { status });
@@ -455,9 +455,41 @@ describe('AuthKitProvider endpoint recovery', () => {
     expect(tokenStore.getSnapshot().token).toBe(fresh);
   });
 
-  it.each([200, 401, 503])('checks a fresh session only once on wake (GET %i)', async (status) => {
+  it.each([45, 120])('refreshes on an empty wake GET when the client clock is %i seconds slow', async (skew) => {
+    const initialAuth = { user: { id: 'fake-user' } as User, sessionId: 'current' };
+    const mint = () => jwt('current', 300, initialAuth.user.id, skew);
+    fetchMock.mockResolvedValueOnce(json(200, mint()));
+    render(
+      <AuthKitProvider
+        initialAuth={initialAuth}
+        accessTokenEndpoint="/api/auth/access-token"
+        onSessionExpired={recover}
+      >
+        <TokenConsumer />
+      </AuthKitProvider>,
+    );
+    await act(async () => {
+      await tokenStore.getAccessTokenSilently();
+    });
+
+    // The server sees an expired JWT, but the client's refresh timer hasn't fired.
+    vi.setSystemTime(Date.now() + 301_000);
+    const fresh = mint();
+    fetchMock.mockResolvedValueOnce(json(200)).mockResolvedValueOnce(json(200, fresh));
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange', { bubbles: true }));
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET', 'POST']);
+    expect(recover).not.toHaveBeenCalled();
+    expect(tokenStore.getSnapshot().token).toBe(fresh);
+  });
+
+  it.each([200, 401, 503])('coalesces wake checks and confirms an empty GET with POST (GET %i)', async (status) => {
     const token = jwt('current', 3600);
     fetchMock.mockResolvedValueOnce(json(200, token)).mockResolvedValueOnce(json(status));
+    if (status === 200) fetchMock.mockResolvedValueOnce(json(200));
     render(
       <AuthKitProvider
         initialAuth={{ user: { id: 'fake-user' } as User, sessionId: 'current' }}
@@ -479,7 +511,8 @@ describe('AuthKitProvider endpoint recovery', () => {
       await vi.advanceTimersByTimeAsync(0);
     });
 
-    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['GET', 'GET']);
+    const methods = status === 200 ? ['GET', 'GET', 'POST'] : ['GET', 'GET'];
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(methods);
     expect(checkSessionAction).not.toHaveBeenCalled();
     expect(recover).toHaveBeenCalledTimes(status === 503 ? 0 : 1);
     expect(tokenStore.getSnapshot().token).toBe(status === 503 ? token : undefined);
@@ -702,6 +735,30 @@ describe('AuthKitProvider endpoint recovery', () => {
     expect(tokenStore.getSnapshot().error).toBeNull();
     expect(recover).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('allows an organization switch redirect to resolve undefined on older Next versions', async () => {
+    let switchOrg!: () => Promise<unknown>;
+    function Consumer() {
+      const auth = useAuth();
+      useAccessToken();
+      switchOrg = () => auth.switchToOrganization('new-org', { revalidationStrategy: 'path' });
+      return null;
+    }
+    const initialAuth = { user: { id: 'fake-user' } as User, sessionId: 'current' };
+    fetchMock.mockResolvedValueOnce(json(200, jwt('current', 3600)));
+    (switchToOrganizationAction as Mock).mockResolvedValueOnce(undefined);
+    render(
+      <AuthKitProvider initialAuth={initialAuth} accessTokenEndpoint="/api/auth/access-token">
+        <Consumer />
+      </AuthKitProvider>,
+    );
+
+    await act(async () => {
+      await tokenStore.getAccessTokenSilently();
+      await expect(switchOrg()).resolves.toBeUndefined();
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   describe.each(['refreshAuth', 'switchToOrganization'])('%s with the endpoint', (method) => {

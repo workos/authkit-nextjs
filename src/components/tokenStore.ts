@@ -175,7 +175,7 @@ export class TokenStore {
   }
 
   // The endpoint and provider Server Actions exchange the same single-use grant.
-  async runAuthAction<T extends { sessionId?: string }>(action: () => Promise<T>): Promise<T> {
+  async runAuthAction<T extends { sessionId?: string } | undefined>(action: () => Promise<T>): Promise<T> {
     if (!this.accessTokenEndpoint) return action();
 
     this.wakeCheck = undefined;
@@ -199,7 +199,7 @@ export class TokenStore {
     }
 
     if (generation === this.sessionGeneration && !this.authAction) {
-      if (!result.sessionId || result.sessionId !== this.sessionBinding?.sessionId) {
+      if (!result?.sessionId || result.sessionId !== this.sessionBinding?.sessionId) {
         this.clearToken();
       } else {
         // Actions omit the token. Let waiting readers share a GET for the updated claims.
@@ -495,8 +495,12 @@ export class TokenStore {
     this.wakeCheck = check;
     try {
       const token = await check;
-      if (!token) throw new SessionExpiredError();
       if (this.wakeCheck !== check || token === this.state.token) return;
+      if (!token) {
+        // The server may see an expired JWT before our clock does. Try the refresh grant first.
+        await this.refreshTokenSilently();
+        return;
+      }
       const current = this.parseToken(token);
       if (!current || current.timeUntilExpiry <= 0) return;
       const issuedAt = current.payload.iat;
