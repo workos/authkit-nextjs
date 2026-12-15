@@ -36,4 +36,6 @@ You will need a [WorkOS account](https://dashboard.workos.com/signup).
 
 ## Testing the access token route
 
+This is a manual check, not part of CI. Install the workspace dependencies from the repository root first. The test uses the root package's `iron-session` and `jose` dependencies to create test sessions.
+
 From this directory, run `pnpm test:access-token`. The test builds the workspace package and starts Next.js and a stand-in WorkOS API on loopback. It needs no WorkOS account or credentials.

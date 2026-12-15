@@ -350,13 +350,14 @@ AuthKit uses internal headers to pass data between proxy/middleware and server c
 
 **Request headers** (passed to server components, never sent to browser):
 
-| Header                | Purpose                                                                                    |
-| --------------------- | ------------------------------------------------------------------------------------------ |
-| `x-workos-middleware` | Flag indicating AuthKit proxy/middleware is active. Required for `withAuth()` to function. |
-| `x-workos-session`    | Encrypted session data. Contains user info, access token, and refresh token.               |
-| `x-url`               | Current request URL. Used for redirect-after-login and generating sign-in URLs.            |
-| `x-redirect-uri`      | OAuth callback URI. Used by `getAuthorizationUrl()` for the OAuth flow.                    |
-| `x-sign-up-paths`     | Paths configured to trigger sign-up instead of sign-in flow.                               |
+| Header                         | Purpose                                                                                    |
+| ------------------------------ | ------------------------------------------------------------------------------------------ |
+| `x-workos-middleware`          | Flag indicating AuthKit proxy/middleware is active. Required for `withAuth()` to function. |
+| `x-workos-session`             | Encrypted session data. Contains user info, access token, and refresh token.               |
+| `x-workos-session-unavailable` | Tells the token route that session verification is temporarily unavailable.                |
+| `x-url`                        | Current request URL. Used for redirect-after-login and generating sign-in URLs.            |
+| `x-redirect-uri`               | OAuth callback URI. Used by `getAuthorizationUrl()` for the OAuth flow.                    |
+| `x-sign-up-paths`              | Paths configured to trigger sign-up instead of sign-in flow.                               |
 
 > **Security:** These headers contain sensitive session data. The `handleAuthkitHeaders()` helper ensures they're forwarded to your pages (so `withAuth()` works) but never leaked to the browser. Client-injected `x-workos-*` headers are stripped and replaced with trusted values.
 
@@ -721,7 +722,19 @@ export const { GET, POST } = handleAccessToken();
 POST accepts only same-origin requests: cross-site requests get a 403 based on `Sec-Fetch-Site` or `Origin`, so call the endpoint from your own app's pages.
 A rejected refresh grant returns a 401. If a recheck finds no fresh token for the same session, AuthKit clears the cached token and stops automatic retries. Once the old token expires and the tab is visible, the provider calls `onSessionExpired` or reloads the page by default. A missing or different session needs no expiry wait.
 
-Keep this path in your proxy matcher and set `skipSessionRefresh` for **both GET and POST**. Only the route's POST should rotate the session. GET checks the current cookie without refreshing or clearing it. If verification is temporarily unavailable, GET returns a 503 so the client can retry.
+With `onSessionExpired={false}`, the provider won't reload or run a recovery callback. Import `SessionExpiredError` from `@workos-inc/authkit-nextjs/components` and check whether the `error` from `useAccessToken()` is an `instanceof SessionExpiredError`. Until recovery, `getAccessToken()` returns `undefined`. Offer sign-in if the session ended. If the cookie has since been renewed, call `refresh()` from `useAccessToken()` or `refreshAuth()` from `useAuth()` to resume without reloading.
+
+Keep the endpoint in your proxy matcher. It works with `authkitProxy()` (or `authkitMiddleware()`). **If you enable `middlewareAuth`, include the endpoint in `middlewareAuth.unauthenticatedPaths`** so signed-out requests reach the route instead of redirecting to sign-in. For example:
+
+```ts
+import { authkitProxy } from '@workos-inc/authkit-nextjs';
+
+export default authkitProxy({
+  middlewareAuth: { enabled: true, unauthenticatedPaths: ['/api/auth/access-token'] },
+});
+```
+
+The proxy and route can both exchange a refresh token on the same request. [Replaying the grant during the grace period](https://workos.com/docs/authkit/session-resilience) is safe but costs another API call. To avoid that call, use `authkit()` with `skipSessionRefresh` for both GET and POST on this path. Then only POST rotates the session, GET is read-only, and a temporary verification outage returns 503. If a wake check returns no access token, the hook tries POST before treating the session as signed out because the server may have seen the JWT expire first.
 
 ```ts
 // proxy.ts (middleware.ts on older Next.js versions)
@@ -729,15 +742,17 @@ import { authkit, handleAuthkitProxy } from '@workos-inc/authkit-nextjs';
 import type { NextRequest } from 'next/server';
 
 export default async function proxy(request: NextRequest) {
-  const skipSessionRefresh = request.nextUrl.pathname === '/api/auth/access-token';
+  const skipSessionRefresh = request.nextUrl.pathname.replace(/\/$/, '') === '/api/auth/access-token';
   const { headers } = await authkit(request, { skipSessionRefresh });
   return handleAuthkitProxy(request, headers);
 }
 ```
 
+With `trailingSlash: true`, use the trailing slash in the endpoint URL and allowlist. The match above handles either form. With `basePath: '/app'`, set `accessTokenEndpoint="/app/api/auth/access-token"`. Next.js removes the base path from `request.nextUrl.pathname`, so keep the proxy match unprefixed.
+
 When the provider detects a different user or session, it cancels pending refresh POSTs from the previous session. This cannot undo a cookie the browser has already accepted or prevent a late response from overwriting a sign-in in another tab before this tab detects the switch.
 
-Pass `handleAccessToken({ onRefreshError })` to report the original error through your own logger. Without a callback, or if it fails, AuthKit logs only a generic warning. The client response is generic either way.
+Pass `onSessionRefreshSuccess` and `onSessionRefreshError` to `handleAccessToken()` to observe refreshes performed by the route. These callbacks take the same arguments as the [proxy callbacks](#session-refresh-callbacks). Import the `AccessTokenRouteOptions` type from `@workos-inc/authkit-nextjs`. Without an error callback, or if it fails, AuthKit logs the error name and `isTransient`, not the upstream message. The client receives a generic error either way.
 
 ##### Security Considerations
 
