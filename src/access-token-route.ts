@@ -1,24 +1,30 @@
 import { headers } from 'next/headers';
+import { NextRequest } from 'next/server';
+import type { AuthkitOptions } from './interfaces.js';
 import { TokenRefreshError } from './errors.js';
 import { SESSION_UNAVAILABLE_HEADER } from './middleware-helpers.js';
 import { refreshSession, withAuth } from './session.js';
 
 const noStore = { 'Cache-Control': 'no-store' };
 
-type AccessTokenRouteOptions = {
-  onRefreshError?: (error: unknown) => void | Promise<void>;
-};
+export type AccessTokenRouteOptions = Pick<AuthkitOptions, 'onSessionRefreshSuccess' | 'onSessionRefreshError'>;
 
-async function reportRefreshError(error: unknown, onRefreshError: AccessTokenRouteOptions['onRefreshError']) {
-  if (onRefreshError) {
+async function reportRefreshError(
+  callback: AccessTokenRouteOptions['onSessionRefreshError'],
+  request: Request,
+  error: unknown,
+  isTransient: boolean,
+) {
+  if (callback) {
     try {
-      await onRefreshError(error);
+      const nextRequest = request instanceof NextRequest ? request : new NextRequest(request);
+      await callback({ error, request: nextRequest, isTransient });
       return;
     } catch {
-      // A logger failure must not change or disclose details in the response.
+      // Fall back to safe metadata if the application's logger fails.
     }
   }
-  console.warn('Failed to refresh access token');
+  console.warn('Failed to refresh access token', { name: error instanceof Error ? error.name : 'Error', isTransient });
 }
 
 function isSameOrigin(request: Request): boolean {
@@ -51,15 +57,15 @@ function isSameOrigin(request: Request): boolean {
  * makes Next.js re-render the page and clear the client router cache; a Route
  * Handler doesn't.
  *
- * Cover the route with `authkit(request, { skipSessionRefresh: true })` for
- * both methods and pass its path to `AuthKitProvider` as `accessTokenEndpoint`:
+ * Cover the route with the AuthKit proxy and pass its path to `AuthKitProvider`
+ * as `accessTokenEndpoint`. Use `skipSessionRefresh` to avoid a second exchange.
  *
  * ```ts
  * // app/api/auth/access-token/route.ts
  * export const { GET, POST } = handleAccessToken();
  * ```
  */
-export function handleAccessToken({ onRefreshError }: AccessTokenRouteOptions = {}): {
+export function handleAccessToken({ onSessionRefreshSuccess, onSessionRefreshError }: AccessTokenRouteOptions = {}): {
   GET: () => Promise<Response>;
   POST: (request: Request) => Promise<Response>;
 } {
@@ -71,18 +77,18 @@ export function handleAccessToken({ onRefreshError }: AccessTokenRouteOptions = 
       const { accessToken } = await withAuth();
       return Response.json({ accessToken }, { headers: noStore });
     },
-    // Same as refreshAccessTokenAction.
     POST: async (request) => {
       if (!isSameOrigin(request)) {
         return Response.json({ error: 'Forbidden' }, { status: 403, headers: noStore });
       }
 
+      let session;
       try {
-        const { accessToken } = await refreshSession();
-        return Response.json({ accessToken }, { headers: noStore });
+        session = await refreshSession();
       } catch (error) {
-        await reportRefreshError(error, onRefreshError);
-        if (error instanceof TokenRefreshError && !error.isTransient) {
+        const isTransient = !(error instanceof TokenRefreshError) || error.isTransient;
+        await reportRefreshError(onSessionRefreshError, request, error, isTransient);
+        if (!isTransient) {
           return Response.json({ error: 'Session expired' }, { status: 401, headers: noStore });
         }
 
@@ -91,6 +97,17 @@ export function handleAccessToken({ onRefreshError }: AccessTokenRouteOptions = 
           { status: 500, headers: noStore },
         );
       }
+
+      const { accessToken, user, impersonator, organizationId } = session;
+      if (user && onSessionRefreshSuccess) {
+        try {
+          await onSessionRefreshSuccess({ accessToken, user, impersonator, organizationId });
+        } catch {
+          // The cookie has already rotated. Don't report a successful refresh as a failure.
+          console.warn('Failed to report session refresh success');
+        }
+      }
+      return Response.json({ accessToken }, { headers: noStore });
     },
   };
 }

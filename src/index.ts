@@ -22,6 +22,7 @@ import { getWorkOS } from './workos.js';
 
 export * from './interfaces.js';
 
+export type { AccessTokenRouteOptions } from './access-token-route.js';
 export type { CallbackErrorCode, CallbackErrorContext } from './errors.js';
 
 export {

@@ -1,3 +1,5 @@
+import { NextRequest } from 'next/server';
+import type { AccessTokenRouteOptions } from './index.js';
 import { handleAccessToken } from './access-token-route.js';
 import { TokenRefreshError } from './errors.js';
 import { refreshSession, withAuth } from './session.js';
@@ -89,6 +91,28 @@ describe('handleAccessToken', () => {
     expect(refreshSession).toHaveBeenCalledOnce();
   });
 
+  it('reports the refreshed session without letting a callback failure change the response', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const onSessionRefreshSuccess = vi.fn().mockRejectedValue(new Error('logger-sensitive-sentinel'));
+    const onSessionRefreshError = vi.fn();
+    const options: AccessTokenRouteOptions = { onSessionRefreshSuccess, onSessionRefreshError };
+    const refreshed = {
+      user: { id: 'fake-user' },
+      accessToken: 'fake-access-token',
+      organizationId: 'fake-org',
+      impersonator: undefined,
+    };
+    vi.mocked(refreshSession).mockResolvedValue({ ...refreshed, sessionId: 'current' } as never);
+
+    const response = await handleAccessToken(options).POST(new Request(endpoint, { method: 'POST' }));
+
+    expect(onSessionRefreshSuccess).toHaveBeenCalledExactlyOnceWith(refreshed);
+    expect(onSessionRefreshError).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Failed to report session refresh success');
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ accessToken: 'fake-access-token' });
+  });
+
   it('POST returns 401 when the refresh grant is rejected', async () => {
     vi.mocked(refreshSession).mockRejectedValue(new TokenRefreshError('invalid_grant: secret detail'));
 
@@ -100,12 +124,13 @@ describe('handleAccessToken', () => {
   });
 
   it('POST returns 500 when the refresh fails transiently', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    vi.mocked(refreshSession).mockRejectedValue(
-      new TokenRefreshError('outage detail', undefined, { isTransient: true }),
-    );
+    const onSessionRefreshError = vi.fn();
+    const error = new TokenRefreshError('outage detail', undefined, { isTransient: true });
+    vi.mocked(refreshSession).mockRejectedValue(error);
+    const request = new NextRequest(endpoint, { method: 'POST' });
 
-    const response = await POST(new Request(endpoint, { method: 'POST' }));
+    const response = await handleAccessToken({ onSessionRefreshError }).POST(request);
+    expect(onSessionRefreshError).toHaveBeenCalledExactlyOnceWith({ error, request, isTransient: true });
 
     expect(response.status).toBe(500);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
@@ -123,24 +148,32 @@ describe('handleAccessToken', () => {
     expect(response.status).toBe(500);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     await expect(response.json()).resolves.toEqual({ error: 'Failed to refresh access token' });
-    expect(warn).toHaveBeenCalledExactlyOnceWith('Failed to refresh access token');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Failed to refresh access token', {
+      name: 'Error',
+      isTransient: true,
+    });
   });
 
-  it.each([false, true])('uses the default warning only if onRefreshError fails (%s)', async (callbackFails) => {
+  it.each([false, true])('falls back to a safe warning if the error callback fails (%s)', async (callbackFails) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const error = new TokenRefreshError('upstream-sensitive-sentinel');
-    const onRefreshError = vi.fn(async () => {
+    const onSessionRefreshError = vi.fn(async () => {
       if (callbackFails) throw new Error('logger-sensitive-sentinel');
     });
-    const { POST } = handleAccessToken({ onRefreshError });
+    const { POST } = handleAccessToken({ onSessionRefreshError });
     vi.mocked(refreshSession).mockRejectedValue(error);
+    const request = new NextRequest(endpoint, { method: 'POST' });
 
-    const response = await POST(new Request(endpoint, { method: 'POST' }));
+    const response = await POST(request);
 
-    expect(onRefreshError).toHaveBeenCalledExactlyOnceWith(error);
+    expect(onSessionRefreshError).toHaveBeenCalledExactlyOnceWith({ error, request, isTransient: false });
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: 'Session expired' });
-    if (callbackFails) expect(warn).toHaveBeenCalledExactlyOnceWith('Failed to refresh access token');
-    else expect(warn).not.toHaveBeenCalled();
+    if (callbackFails) {
+      expect(warn).toHaveBeenCalledExactlyOnceWith('Failed to refresh access token', {
+        name: 'TokenRefreshError',
+        isTransient: false,
+      });
+    } else expect(warn).not.toHaveBeenCalled();
   });
 });
