@@ -1071,6 +1071,18 @@ describe('session.ts', () => {
   });
 
   describe('updateSession', () => {
+    it('removes an unreadable session cookie on the regular proxy path', async () => {
+      const request = new NextRequest('http://localhost:3000/dashboard', {
+        headers: { cookie: 'wos-session=not-a-valid-seal' },
+      });
+      const { jwtVerify: verify } = await vi.importActual<typeof import('jose')>('jose');
+      (jwtVerify as Mock).mockImplementationOnce(verify);
+
+      const result = await updateSession(request);
+      expect(result.session.user).toBeNull();
+      expect(result.headers.getSetCookie().filter((cookie) => cookie.startsWith('wos-session=;'))).toHaveLength(1);
+    });
+
     it('should return an authorization url if the session is invalid', async () => {
       const request = new NextRequest(new URL('http://example.com/protected'), {
         headers: { accept: 'text/html' },

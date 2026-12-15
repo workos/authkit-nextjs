@@ -242,8 +242,11 @@ async function updateSession(
   // the browser-facing redirect URI and forwarded protocol also count toward Secure.
   const originUrls = [request.url, options.redirectUri, forwardedOriginUrl(request.headers)];
 
-  if (!session?.accessToken) {
-    if (options.skipSessionRefresh) return { session: { user: null }, headers: newRequestHeaders };
+  if (options.skipSessionRefresh && !session?.accessToken) {
+    return { session: { user: null }, headers: newRequestHeaders };
+  }
+
+  if (!session) {
     if (options.debug) {
       console.log('No session found from cookie');
     }
