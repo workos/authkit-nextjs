@@ -9,7 +9,7 @@ function unwrapRefreshResult(result: RefreshAccessTokenActionResult): string | u
   return result.accessToken;
 }
 
-class SessionExpiredError extends Error {
+export class SessionExpiredError extends Error {
   constructor(readonly recoverAt = Date.now()) {
     super('Session expired');
   }

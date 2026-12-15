@@ -15,6 +15,7 @@ import {
   switchToOrganizationAction,
 } from '../actions.js';
 import { tokenStore } from './tokenStore.js';
+import { SessionExpiredError } from './index.js';
 
 vi.mock('../actions', () => ({
   checkSessionAction: vi.fn(),
@@ -597,6 +598,25 @@ describe('AuthKitProvider endpoint recovery', () => {
     fetchMock.mockResolvedValueOnce(json(200, current));
     await expect(tokenStore.getAccessTokenSilently()).rejects.toThrow('Session expired');
   };
+
+  it('exposes a typed expiry error and supports manual recovery when automatic recovery is disabled', async () => {
+    const initialAuth = { user: { id: 'fake-user' } as User, sessionId: 'previous' };
+    render(
+      <AuthKitProvider initialAuth={initialAuth} accessTokenEndpoint="/api/auth/access-token" onSessionExpired={false}>
+        <div />
+      </AuthKitProvider>,
+    );
+    await rejectCurrentSession(jwt('previous', 29));
+    expect(tokenStore.getSnapshot().error).toBeInstanceOf(SessionExpiredError);
+    await vi.advanceTimersByTimeAsync(300_000);
+    await expect(tokenStore.getAccessToken()).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    const fresh = jwt('previous', 3600);
+    fetchMock.mockResolvedValueOnce(json(200, fresh));
+    await expect(tokenStore.refreshToken()).resolves.toBe(fresh);
+    expect(tokenStore.getSnapshot().error).toBeNull();
+  });
 
   it('clears a rejected token now and recovers only at expiry in a visible tab', async () => {
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
