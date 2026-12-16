@@ -24,6 +24,8 @@ const TEST_USER: User = {
 
 const ENV_KEYS = ['WORKOS_API_HOSTNAME', 'WORKOS_API_HTTPS', 'WORKOS_API_PORT'] as const;
 
+const RSA_KEY_SIZES = [2048, 3072, 4096] as const;
+
 type KeyEntry = {
   alg: string;
   kid: string;
@@ -36,11 +38,22 @@ describe('JWT algorithm verification against mixed JWKS', () => {
   let updateSession: typeof import('./session.js').updateSession;
   let originalEnv: Record<string, string | undefined>;
   const entries = new Map<string, KeyEntry>();
+  const rsaSizeKeys = new Map<number, KeyEntry>();
   let rsaNoAlgKey: KeyEntry;
   let mlDsaKey: KeyEntry | undefined;
 
+  // The timeout gives time to make the 3072-bit and 4096-bit RSA keys on a slow machine.
   beforeAll(async () => {
     originalEnv = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
+
+    // RS256 keys of 2048, 3072 and 4096 bits. The JWKS has all of them at the same time, as it has the old key and
+    // the new key when an environment moves to a larger RSA key.
+    for (const bits of RSA_KEY_SIZES) {
+      const kid = `kid-rs256-${bits}`;
+      const { privateKey, publicKey } = await generateKeyPair('RS256', { modulusLength: bits });
+      const jwk: JWK = { ...(await exportJWK(publicKey)), kid, alg: 'RS256', use: 'sig' };
+      rsaSizeKeys.set(bits, { alg: 'RS256', kid, privateKey, jwk });
+    }
 
     const specs: Array<{ alg: string; kid: string }> = [
       { alg: 'RS256', kid: 'kid-rs256' },
@@ -77,6 +90,7 @@ describe('JWT algorithm verification against mixed JWKS', () => {
     const rs256OnlyKeys: JWK[] = [entries.get('RS256')!.jwk];
     const jwksKeys: JWK[] = [
       ...Array.from(entries.values(), (e) => e.jwk),
+      ...Array.from(rsaSizeKeys.values(), (e) => e.jwk),
       rsaNoAlgKey.jwk,
       // The same RSA key pinned to RS256 by its JWK `alg`, so jose won't use it for a PS256 token.
       { ...rsaNoAlgKey.jwk, kid: 'kid-rsa-pinned-rs256', alg: 'RS256' },
@@ -110,7 +124,7 @@ describe('JWT algorithm verification against mixed JWKS', () => {
 
     vi.resetModules();
     ({ updateSession } = await import('./session.js'));
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -184,6 +198,28 @@ describe('JWT algorithm verification against mixed JWKS', () => {
       expect(session.user?.id).toBe(TEST_USER.id);
     },
   );
+
+  it.each(RSA_KEY_SIZES)('accepts an RS256 token signed by a %i-bit RSA key', async (bits) => {
+    const entry = rsaSizeKeys.get(bits)!;
+    // The modulus in the JWKS has the size under test, not the 2048-bit default of jose.
+    expect(Buffer.from(entry.jwk.n!, 'base64url').length * 8).toBe(bits);
+
+    const token = await signUserToken(entry.alg, entry.kid, entry.privateKey);
+    const { session } = await requestWithAccessToken(token);
+
+    expect(session.user?.id).toBe(TEST_USER.id);
+  });
+
+  it.each(RSA_KEY_SIZES)('rejects an RS256 token of a %i-bit RSA key when the signature changes', async (bits) => {
+    const entry = rsaSizeKeys.get(bits)!;
+    const token = await signUserToken(entry.alg, entry.kid, entry.privateKey);
+    const [header, payload, signature] = token.split('.');
+    const changedToken = `${header}.${payload}.${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
+    const { session, headers } = await requestWithAccessToken(changedToken);
+
+    expect(session.user).toBeNull();
+    expect(headers.getSetCookie().some((c) => c.startsWith('wos-session=;'))).toBe(true);
+  });
 
   it('accepts PS256 tokens signed by an RSA JWK without alg', async () => {
     const token = await signUserToken(rsaNoAlgKey.alg, rsaNoAlgKey.kid, rsaNoAlgKey.privateKey);
