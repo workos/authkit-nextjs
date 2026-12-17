@@ -442,6 +442,51 @@ describe('auth.ts', () => {
       });
     });
 
+    // On the sign-out request itself the middleware can refresh the session and write it as chunks
+    // the request never carried, so the cookie store cannot see them.
+    describe('when the middleware refreshed the session into chunks on this request', () => {
+      let cookieResponse: NextResponse;
+      let restoreCookies: () => void;
+
+      beforeEach(() => {
+        cookieResponse = new NextResponse();
+        const spy = vi
+          .spyOn(nextHeadersModule, 'cookies')
+          .mockImplementation(async () => cookieResponse.cookies as unknown as Awaited<ReturnType<typeof cookies>>);
+        restoreCookies = () => spy.mockRestore();
+      });
+
+      afterEach(() => {
+        restoreCookies();
+      });
+
+      it('expires the chunks the refreshed session was written to', async () => {
+        const refreshedSession = await sealData(
+          {
+            accessToken: await generateTestToken(),
+            refreshToken: 'refresh_token',
+            user: { id: 'user_123', firstName: 'x'.repeat(5000) },
+          },
+          { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+        );
+        const nextHeaders = await headers();
+        nextHeaders.set('x-workos-middleware', 'true');
+        nextHeaders.set('x-workos-session', refreshedSession);
+        cookieResponse.cookies.set('wos-session', 'pre-refresh-session');
+        vi.spyOn(workos.userManagement, 'getLogoutUrl').mockReturnValue(
+          'https://api.workos.com/user_management/sessions/logout?session_id=session_123',
+        );
+
+        await signOut();
+
+        expect([
+          cookieResponse.cookies.get('wos-session'),
+          cookieResponse.cookies.get('wos-session.0'),
+          cookieResponse.cookies.get('wos-session.1'),
+        ]).toMatchObject([{ value: '' }, { value: '' }, { value: '' }]);
+      });
+    });
+
     describe('when given a `returnTo` parameter', () => {
       it('passes the `returnTo` through to the `getLogoutUrl` call', async () => {
         vi.spyOn(workos.userManagement, 'getLogoutUrl').mockReturnValue(
