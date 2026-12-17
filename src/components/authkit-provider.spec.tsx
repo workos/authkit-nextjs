@@ -1,5 +1,7 @@
 import type { Mock } from 'vitest';
-import React from 'react';
+import React, { Suspense } from 'react';
+import { hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 import { render, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import { AuthKitProvider, useAuth } from './authkit-provider.js';
@@ -664,5 +666,71 @@ describe('useAuth', () => {
     });
 
     expect(handleSignOutAction).toHaveBeenCalledWith({ returnTo: '/home' });
+  });
+});
+
+describe('AuthKitProvider during hydration', () => {
+  it('keeps the server HTML of a boundary still waiting for its code when auth loads', async () => {
+    let resolveAuth!: (auth: unknown) => void;
+    (getAuthAction as Mock).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveAuth = resolve;
+      }),
+    );
+
+    // A layout that reads auth (e.g. for a navbar) and wraps the page in a boundary
+    const Shell = ({ children }: { children: React.ReactNode }) => {
+      const { user } = useAuth();
+      return (
+        <main data-signed-in={String(!!user)}>
+          <Suspense fallback={<p>fallback</p>}>{children}</Suspense>
+        </main>
+      );
+    };
+    const Page = () => <p>server content</p>;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    container.innerHTML = renderToString(
+      <AuthKitProvider>
+        <Shell>
+          <Page />
+        </Shell>
+      </AuthKitProvider>,
+    );
+
+    // The page's code hasn't loaded yet (e.g. a route chunk on a slow
+    // connection), so its boundary stays dehydrated after the root hydrates
+    let resolvePage!: (module: { default: React.ComponentType }) => void;
+    const LazyPage = React.lazy(
+      () =>
+        new Promise<{ default: React.ComponentType }>((resolve) => {
+          resolvePage = resolve;
+        }),
+    );
+    await act(async () => {
+      hydrateRoot(
+        container,
+        <AuthKitProvider>
+          <Shell>
+            <LazyPage />
+          </Shell>
+        </AuthKitProvider>,
+      );
+    });
+    expect(getAuthAction).toHaveBeenCalledTimes(1);
+
+    // Auth resolves first: the page must not be swapped for the fallback
+    await act(async () => {
+      resolveAuth({ user: null });
+    });
+    expect(container.textContent).toBe('server content');
+
+    await act(async () => {
+      resolvePage({ default: Page });
+    });
+    expect(container.textContent).toBe('server content');
+
+    container.remove();
   });
 });
