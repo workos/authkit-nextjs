@@ -42,6 +42,7 @@ export class TokenStore {
     };
 
     if (initialToken) {
+      this.observeServerTime(initialToken);
       // Mark as consumed if we found a token. Refresh scheduling is deferred
       // to the first subscriber: the store is constructed at module-evaluation
       // time, before hydration, and a refresh timer that fires before Next.js
@@ -56,6 +57,20 @@ export class TokenStore {
   private refreshPromise: Promise<string | undefined> | null = null;
   private refreshTimeout: ReturnType<typeof setTimeout> | undefined;
   private fastCookieConsumed = false;
+  /**
+   * Server time is estimated from token `iat` claims (#470), the server's clock at
+   * mint time, two ways, taking the later:
+   * - `monotonicFloor`: the highest `iat - performance.now()`. The monotonic clock
+   *   ignores wall-clock changes and only undercounts (it can pause in sleep), so
+   *   this never overstates server time, whatever the wall clock does or however
+   *   late a token arrives.
+   * - `clockSkewSeconds`: `iat - Date.now()` from the newest token. It rides the wall
+   *   clock, so it covers time asleep; once NTP corrects the device clock, the next
+   *   newer token re-measures it (at most one extra refresh).
+   */
+  private monotonicFloor: number | null = null;
+  private clockSkewSeconds = 0;
+  private newestIat: number | null = null;
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -88,7 +103,23 @@ export class TokenStore {
     this.listeners.forEach((listener) => listener());
   }
 
+  private observeServerTime(token: string | undefined) {
+    if (!token) return;
+    try {
+      const { payload } = decodeJwt(token);
+      if (typeof payload.iat !== 'number') return;
+      const floor = payload.iat - performance.now() / 1000;
+      this.monotonicFloor = this.monotonicFloor === null ? floor : Math.max(this.monotonicFloor, floor);
+      if (this.newestIat !== null && payload.iat < this.newestIat) return;
+      this.newestIat = payload.iat;
+      this.clockSkewSeconds = Math.max(0, payload.iat - Date.now() / 1000);
+    } catch {
+      // Opaque or malformed token: nothing to learn.
+    }
+  }
+
   private setState(updates: Partial<TokenState>) {
+    if (updates.token && updates.token !== this.state.token) this.observeServerTime(updates.token);
     this.state = { ...this.state, ...updates };
     this.notify();
   }
@@ -211,7 +242,10 @@ export class TokenStore {
 
     try {
       const { payload } = decodeJwt(token);
-      const now = Math.floor(Date.now() / 1000);
+      const wallEstimate = Date.now() / 1000 + this.clockSkewSeconds;
+      const monotonicEstimate =
+        this.monotonicFloor === null ? wallEstimate : this.monotonicFloor + performance.now() / 1000;
+      const now = Math.floor(Math.max(wallEstimate, monotonicEstimate));
 
       if (typeof payload.exp !== 'number') {
         return null;
@@ -417,6 +451,9 @@ export class TokenStore {
     this.state = { token: undefined, loading: false, error: null };
     this.refreshPromise = null;
     this.fastCookieConsumed = false;
+    this.monotonicFloor = null;
+    this.clockSkewSeconds = 0;
+    this.newestIat = null;
     if (this.refreshTimeout) {
       clearTimeout(this.refreshTimeout);
       this.refreshTimeout = undefined;
