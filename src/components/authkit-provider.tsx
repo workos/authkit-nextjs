@@ -1,6 +1,15 @@
 'use client';
 
-import React, { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, {
+  createContext,
+  ReactNode,
+  startTransition,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   checkSessionAction,
   getAuthAction,
@@ -78,27 +87,35 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
 
       if (handleSignInRedirect(auth)) return;
 
-      setUser(auth.user);
-      setSessionId(auth.sessionId);
-      setOrganizationId(auth.organizationId);
-      setRole(auth.role);
-      setRoles(auth.roles);
-      setPermissions(auth.permissions);
-      setEntitlements(auth.entitlements);
-      setFeatureFlags(auth.featureFlags);
-      setImpersonator(auth.impersonator);
+      // Apply the result in a transition. On mount this usually resolves while the
+      // page is still hydrating. If a component that uses useAuth() renders a
+      // Suspense boundary that hasn't hydrated yet, an urgent update here makes
+      // React throw away that boundary's server HTML and show its fallback.
+      startTransition(() => {
+        setUser(auth.user);
+        setSessionId(auth.sessionId);
+        setOrganizationId(auth.organizationId);
+        setRole(auth.role);
+        setRoles(auth.roles);
+        setPermissions(auth.permissions);
+        setEntitlements(auth.entitlements);
+        setFeatureFlags(auth.featureFlags);
+        setImpersonator(auth.impersonator);
+      });
     } catch {
-      setUser(null);
-      setSessionId(undefined);
-      setOrganizationId(undefined);
-      setRole(undefined);
-      setRoles(undefined);
-      setPermissions(undefined);
-      setEntitlements(undefined);
-      setFeatureFlags(undefined);
-      setImpersonator(undefined);
+      startTransition(() => {
+        setUser(null);
+        setSessionId(undefined);
+        setOrganizationId(undefined);
+        setRole(undefined);
+        setRoles(undefined);
+        setPermissions(undefined);
+        setEntitlements(undefined);
+        setFeatureFlags(undefined);
+        setImpersonator(undefined);
+      });
     } finally {
-      setLoading(false);
+      startTransition(() => setLoading(false));
     }
   }, []);
 
@@ -128,19 +145,22 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
 
         if (handleSignInRedirect(auth)) return;
 
-        setUser(auth.user);
-        setSessionId(auth.sessionId);
-        setOrganizationId(auth.organizationId);
-        setRole(auth.role);
-        setRoles(auth.roles);
-        setPermissions(auth.permissions);
-        setEntitlements(auth.entitlements);
-        setFeatureFlags(auth.featureFlags);
-        setImpersonator(auth.impersonator);
+        // Same as in getAuth: keep these out of the urgent lane.
+        startTransition(() => {
+          setUser(auth.user);
+          setSessionId(auth.sessionId);
+          setOrganizationId(auth.organizationId);
+          setRole(auth.role);
+          setRoles(auth.roles);
+          setPermissions(auth.permissions);
+          setEntitlements(auth.entitlements);
+          setFeatureFlags(auth.featureFlags);
+          setImpersonator(auth.impersonator);
+        });
       } catch (error) {
         return error instanceof Error ? { error: error.message } : { error: String(error) };
       } finally {
-        setLoading(false);
+        startTransition(() => setLoading(false));
       }
     },
     [],
