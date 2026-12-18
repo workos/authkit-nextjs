@@ -360,6 +360,25 @@ describe('useAccessToken', () => {
     });
   });
 
+  it('keeps loading when a previous session finishes before the current read', async () => {
+    const previous = Promise.withResolvers<string>();
+    const current = Promise.withResolvers<string>();
+    vi.mocked(getAccessTokenAction).mockReturnValueOnce(previous.promise).mockReturnValueOnce(current.promise);
+    const { rerender, getByTestId } = render(<TestComponent />);
+
+    (useAuth as Mock).mockReturnValue({ user: { id: 'user_123' }, sessionId: 'new-session' });
+    rerender(<TestComponent />);
+    expect(getAccessTokenAction).toHaveBeenCalledTimes(2);
+
+    await act(async () => previous.resolve('previous-token'));
+    expect(getByTestId('token')).toHaveTextContent('no-token');
+    expect(getByTestId('loading')).toHaveTextContent('true');
+
+    await act(async () => current.resolve('current-token'));
+    expect(getByTestId('token')).toHaveTextContent('current-token');
+    expect(getByTestId('loading')).toHaveTextContent('false');
+  });
+
   it('should prevent concurrent token fetches via updateToken', async () => {
     vi.clearAllMocks();
     (getAccessTokenAction as Mock).mockReset();

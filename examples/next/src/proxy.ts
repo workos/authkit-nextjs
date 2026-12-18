@@ -1,6 +1,11 @@
-import { authkitProxy } from '@workos-inc/authkit-nextjs';
+import { authkit, handleAuthkitProxy } from '@workos-inc/authkit-nextjs';
+import type { NextRequest } from 'next/server';
 
-export default authkitProxy();
+export async function proxy(request: NextRequest) {
+  const skipSessionRefresh = request.nextUrl.pathname.replace(/\/$/, '') === '/api/auth/access-token';
+  const { headers } = await authkit(request, { skipSessionRefresh });
+  return handleAuthkitProxy(request, headers);
+}
 
 // Match against the pages
 export const config = {

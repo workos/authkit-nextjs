@@ -1,6 +1,15 @@
 'use client';
 
-import React, { createContext, ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, {
+  createContext,
+  ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   checkSessionAction,
   getAuthAction,
@@ -8,6 +17,7 @@ import {
   refreshAuthAction,
   switchToOrganizationAction,
 } from '../actions.js';
+import { tokenStore } from './tokenStore.js';
 import type { Impersonator, User } from '@workos-inc/node';
 import type { UserInfo, SwitchToOrganizationOptions, NoUserInfo } from '../interfaces.js';
 
@@ -31,7 +41,11 @@ type AuthContextType = {
   ) => Promise<Omit<UserInfo, 'accessToken'> | { error: string }>;
 };
 
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
+const AuthContext = createContext<(AuthContextType & { accessTokenEndpoint?: string }) | undefined>(undefined);
+
+export function useAccessTokenEndpoint() {
+  return useContext(AuthContext)?.accessTokenEndpoint;
+}
 
 interface AuthKitProviderProps {
   children: ReactNode;
@@ -44,9 +58,20 @@ interface AuthKitProviderProps {
    * Initial auth data from the server. If provided, the provider will skip the initial client-side fetch.
    */
   initialAuth?: Omit<UserInfo | NoUserInfo, 'accessToken'>;
+  /**
+   * Path of a route that exports `handleAccessToken()`. When set, `useAccessToken` gets and refreshes
+   * tokens from it with `fetch` instead of Server Actions, so a token refresh doesn't re-render the
+   * page or clear the client router cache.
+   */
+  accessTokenEndpoint?: string;
 }
 
-export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: AuthKitProviderProps) => {
+export const AuthKitProvider = ({
+  children,
+  onSessionExpired,
+  initialAuth,
+  accessTokenEndpoint,
+}: AuthKitProviderProps) => {
   const [user, setUser] = useState<User | null>(initialAuth?.user ?? null);
   const [sessionId, setSessionId] = useState<string | undefined>(initialAuth?.sessionId);
   const [organizationId, setOrganizationId] = useState<string | undefined>(initialAuth?.organizationId);
@@ -58,6 +83,22 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
   const [impersonator, setImpersonator] = useState<Impersonator | undefined>(initialAuth?.impersonator);
   const [loading, setLoading] = useState(!initialAuth);
   const redirectingRef = useRef(false);
+  const parent = useContext(AuthContext);
+  const ownsTokenStore = parent === undefined;
+  const userId = user?.id;
+
+  // Configure the shared transport before useAccessToken's passive effects run.
+  useLayoutEffect(() => {
+    if (!ownsTokenStore) return;
+    tokenStore.setAccessTokenEndpoint(accessTokenEndpoint);
+    return () => tokenStore.detachEndpoint();
+  }, [ownsTokenStore, accessTokenEndpoint]);
+
+  // Bind before token consumers' effects. A provider remount can replace a session
+  // without any mounted useAccessToken hook seeing both identities.
+  useLayoutEffect(() => {
+    if (ownsTokenStore && !loading) tokenStore.bindSession(userId, sessionId);
+  }, [ownsTokenStore, loading, userId, sessionId]);
 
   // Redirect client-side to avoid CORS errors that occur when redirect()
   // is called from a server action to an external URL.
@@ -103,20 +144,14 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
   }, []);
 
   const switchToOrganization = useCallback(
-    async (organizationId: string, options: SwitchToOrganizationOptions = {}) => {
-      const opts = { revalidationStrategy: 'none', ...options };
-      const result = await switchToOrganizationAction(organizationId, {
-        revalidationStrategy: 'none',
-        ...options,
-      });
-
-      if (opts.revalidationStrategy === 'none') {
-        await getAuth({ ensureSignedIn: true });
-      }
-
-      return result;
-    },
-    [],
+    (organizationId: string, options: SwitchToOrganizationOptions = {}) =>
+      tokenStore.runAuthAction(async () => {
+        const opts = { revalidationStrategy: 'none' as const, ...options };
+        const result = await switchToOrganizationAction(organizationId, opts);
+        if (opts.revalidationStrategy === 'none') await getAuth({ ensureSignedIn: true });
+        return result;
+      }),
+    [getAuth],
   );
 
   const refreshAuth = useCallback(
@@ -124,7 +159,7 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
       if (redirectingRef.current) return;
       try {
         setLoading(true);
-        const auth = await refreshAuthAction({ ensureSignedIn, organizationId });
+        const auth = await tokenStore.runAuthAction(() => refreshAuthAction({ ensureSignedIn, organizationId }));
 
         if (handleSignInRedirect(auth)) return;
 
@@ -150,20 +185,50 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
     await handleSignOutAction({ returnTo });
   }, []);
 
-  useEffect(() => {
-    if (!initialAuth) {
-      getAuth();
-    }
+  const recoverSession = useCallback(() => {
+    if (onSessionExpired === false) return;
+    if (onSessionExpired) onSessionExpired();
+    else window.location.reload();
+  }, [onSessionExpired]);
 
+  useEffect(() => {
+    if (!initialAuth) getAuth();
+  }, [onSessionExpired]);
+
+  useEffect(() => {
+    if (onSessionExpired === false || !ownsTokenStore || loading) return;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const recoverIfVisible = () => {
+      if (document.visibilityState === 'visible' && tokenStore.consumeSessionRecovery()) recoverSession();
+    };
+    const scheduleRecovery = () => {
+      clearTimeout(timer);
+      const at = tokenStore.getSessionRecoveryAt();
+      if (at !== undefined) timer = setTimeout(recoverIfVisible, Math.max(0, at - Date.now()));
+    };
+    const unsubscribe = tokenStore.subscribeSessionRecovery(scheduleRecovery);
+    scheduleRecovery();
+    document.addEventListener('visibilitychange', recoverIfVisible);
+    return () => {
+      unsubscribe();
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', recoverIfVisible);
+    };
+  }, [onSessionExpired, ownsTokenStore, loading, recoverSession]);
+
+  useEffect(() => {
     // Return early if the session expired checks are disabled.
     if (onSessionExpired === false) {
       return;
     }
 
     let visibilityChangedCalled = false;
+    let active = true;
 
     const handleVisibilityChange = async () => {
-      if (visibilityChangedCalled) {
+      // The token hook already checks the endpoint on wake. A Server Action can rotate the same cookie.
+      if (visibilityChangedCalled || tokenStore.isSessionExpired() || tokenStore.hasEndpointSubscriber()) {
         return;
       }
 
@@ -181,12 +246,13 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
         } catch (error) {
           // 'Failed to fetch' is the error we are looking for if the action fails
           // If any other error happens, for other reasons, we should not reload the page
-          if (error instanceof Error && error.message.includes('Failed to fetch')) {
-            if (onSessionExpired) {
-              onSessionExpired();
-            } else {
-              window.location.reload();
-            }
+          if (
+            active &&
+            !tokenStore.isSessionExpired() &&
+            error instanceof Error &&
+            error.message.includes('Failed to fetch')
+          ) {
+            recoverSession();
           }
         } finally {
           visibilityChangedCalled = false;
@@ -198,14 +264,16 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
     window.addEventListener('focus', handleVisibilityChange);
 
     return () => {
+      active = false;
       window.removeEventListener('focus', handleVisibilityChange);
       window.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [onSessionExpired]);
+  }, [onSessionExpired, recoverSession, sessionId, userId]);
 
   return (
     <AuthContext.Provider
       value={{
+        accessTokenEndpoint: parent ? parent.accessTokenEndpoint : accessTokenEndpoint,
         user,
         sessionId,
         organizationId,

@@ -36,7 +36,7 @@ import { getWorkOS } from './workos.js';
 
 import type { AuthenticationResponse } from '@workos-inc/node';
 import { parse, tokensToRegexp } from 'path-to-regexp';
-import { handleAuthkitHeaders } from './middleware-helpers.js';
+import { handleAuthkitHeaders, SESSION_UNAVAILABLE_HEADER } from './middleware-helpers.js';
 import { evaluateRecentAuth, lazy, setCachePreventionHeaders } from './utils.js';
 
 const sessionHeaderName = 'x-workos-session';
@@ -248,6 +248,10 @@ async function updateSession(
   // the browser-facing redirect URI and forwarded protocol also count toward Secure.
   const originUrls = [request.url, options.redirectUri, forwardedOriginUrl(request.headers)];
 
+  if (options.skipSessionRefresh && !session?.accessToken) {
+    return { session: { user: null }, headers: newRequestHeaders };
+  }
+
   if (!session) {
     if (options.debug) {
       console.log('No session found from cookie');
@@ -303,7 +307,7 @@ async function updateSession(
 
     // Set JWT cookie if eagerAuth is enabled
     // Only set on document requests (initial page loads), not on API/RSC requests
-    if (options.eagerAuth && isInitialDocumentRequest(request)) {
+    if (options.eagerAuth && !options.skipSessionRefresh && isInitialDocumentRequest(request)) {
       const existingJwtCookie = request.cookies.get(jwtCookieName);
       // Only set if cookie doesn't exist or has different value
       if (!existingJwtCookie || existingJwtCookie.value !== session.accessToken) {
@@ -328,9 +332,16 @@ async function updateSession(
     };
   };
 
-  if (hasValidSession && !isExpiring) {
-    return respondWithCurrentToken();
+  // The token route owns cookie writes. Its GET must not spend a grant or clear a session on recheck.
+  if (options.skipSessionRefresh) {
+    if (hasValidSession) return respondWithCurrentToken();
+    if (accessTokenVerification.status === 'unavailable') {
+      newRequestHeaders.set(SESSION_UNAVAILABLE_HEADER, 'true');
+    }
+    return { session: { user: null }, headers: newRequestHeaders };
   }
+
+  if (hasValidSession && !isExpiring) return respondWithCurrentToken();
 
   if (accessTokenVerification.status === 'invalid' || accessTokenVerification.status === 'unavailable') {
     const isInvalid = accessTokenVerification.status === 'invalid';
@@ -508,7 +519,7 @@ async function refreshSession({
   ensureSignedIn?: boolean;
 } = {}): Promise<UserInfo | NoUserInfo> {
   const session = await getSessionFromCookie();
-  if (!session) {
+  if (!session?.accessToken) {
     if (ensureSignedIn) {
       await redirectToSignIn();
     }

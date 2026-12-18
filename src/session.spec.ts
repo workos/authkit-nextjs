@@ -2,6 +2,8 @@ import type { Mock, MockInstance } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
 import { cookies, headers } from 'next/headers';
 import * as nextHeadersModule from 'next/headers';
+import { handleAccessToken } from './access-token-route.js';
+import { authkit } from './middleware.js';
 import { redirect } from 'next/navigation';
 import { generateSession, generateTestToken, verifiedUserAccessToken } from './test-helpers.js';
 import {
@@ -31,7 +33,7 @@ function mockExpiredAccessToken() {
 }
 import { sealData, unsealData } from 'iron-session';
 import { User } from '@workos-inc/node';
-import { handleAuthkitHeaders } from './middleware-helpers.js';
+import { handleAuthkitHeaders, partitionAuthkitHeaders } from './middleware-helpers.js';
 
 vi.mock('jose', async () => {
   const actual = await vi.importActual<typeof import('jose')>('jose');
@@ -1089,6 +1091,18 @@ describe('session.ts', () => {
   });
 
   describe('updateSession', () => {
+    it('removes an unreadable session cookie on the regular proxy path', async () => {
+      const request = new NextRequest('http://localhost:3000/dashboard', {
+        headers: { cookie: 'wos-session=not-a-valid-seal' },
+      });
+      const { jwtVerify: verify } = await vi.importActual<typeof import('jose')>('jose');
+      (jwtVerify as Mock).mockImplementationOnce(verify);
+
+      const result = await updateSession(request);
+      expect(result.session.user).toBeNull();
+      expect(result.headers.getSetCookie().filter((cookie) => cookie.startsWith('wos-session=;'))).toHaveLength(1);
+    });
+
     it('should return an authorization url if the session is invalid', async () => {
       const request = new NextRequest(new URL('http://example.com/protected'), {
         headers: { accept: 'text/html' },
@@ -1823,6 +1837,85 @@ describe('session.ts', () => {
     it('should return null user when no session exists', async () => {
       const result = await refreshSession({ ensureSignedIn: false });
       expect(result).toEqual({ user: null });
+    });
+
+    it('treats an unreadable cookie like an absent cookie on POST', async () => {
+      const nextCookies = await cookies();
+      nextCookies.set('wos-session', 'not-a-valid-seal');
+      const refresh = vi.spyOn(workos.userManagement, 'authenticateWithRefreshToken');
+      const request = new Request('http://localhost:3000/api/auth/access-token', { method: 'POST' });
+
+      const response = await handleAccessToken().POST(request);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      await expect(response.json()).resolves.toEqual({});
+      expect(nextCookies.get('wos-session')?.value).toBe('not-a-valid-seal');
+      expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it.each(['invalid', 'unavailable'])('keeps a GET recheck read-only when verification is %s', async (status) => {
+      const seal = await sealData(
+        { ...mockSession, accessToken: await generateTestToken() },
+        { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+      );
+      const request = new NextRequest('http://localhost:3000/api/auth/access-token', {
+        headers: { cookie: `wos-session=${seal}`, 'x-workos-session-unavailable': 'true' },
+      });
+      const error = status === 'invalid' ? new errors.JWSSignatureVerificationFailed() : new TypeError('fetch failed');
+      (jwtVerify as Mock).mockRejectedValueOnce(error);
+      const refresh = vi.spyOn(workos.userManagement, 'authenticateWithRefreshToken');
+
+      const proxy = await authkit(request, { skipSessionRefresh: true });
+      const { requestHeaders, responseHeaders } = partitionAuthkitHeaders(request, proxy.headers);
+      const downstream = await headers();
+      requestHeaders.forEach((value, name) => downstream.set(name, value));
+      const response = await handleAccessToken().GET();
+
+      expect(refresh).not.toHaveBeenCalled();
+      expect(responseHeaders.getSetCookie()).toEqual([]);
+      expect(responseHeaders.has('x-workos-session-unavailable')).toBe(false);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      if (status === 'unavailable') {
+        expect(response.status).toBe(503);
+        await expect(response.json()).resolves.toEqual({ error: 'Session verification unavailable' });
+      } else {
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({});
+      }
+    });
+
+    it.each([20, -1])('exchanges only once across proxy and POST with %s seconds left', async (secondsLeft) => {
+      const accessToken = await new SignJWT({ sid: 'session_123' })
+        .setProtectedHeader({ alg: 'HS256' })
+        .setIssuedAt()
+        .setExpirationTime(Math.floor(Date.now() / 1000) + secondsLeft)
+        .sign(new TextEncoder().encode(process.env.WORKOS_COOKIE_PASSWORD));
+      const seal = await sealData(
+        { ...mockSession, accessToken, refreshToken: 'old-refresh-token' },
+        { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+      );
+      (await cookies()).set('wos-session', seal);
+      const request = new NextRequest('http://localhost:3000/api/auth/access-token', {
+        method: 'POST',
+        headers: { cookie: `wos-session=${seal}`, 'Sec-Fetch-Site': 'same-origin' },
+      });
+      if (secondsLeft < 0) mockExpiredAccessToken();
+      const fresh = await generateTestToken();
+      const refresh = vi.spyOn(workos.userManagement, 'authenticateWithRefreshToken').mockResolvedValue({
+        accessToken: fresh,
+        refreshToken: 'new-refresh-token',
+        user: mockSession.user,
+      });
+
+      const proxy = await authkit(request, { skipSessionRefresh: true });
+      const response = await handleAccessToken().POST(request);
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ accessToken: fresh });
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(proxy.headers.get('x-workos-middleware')).toBe('true');
+      expect(proxy.headers.getSetCookie()).toEqual([]);
     });
 
     it('should redirect to sign in when ensureSignedIn is true and no session exists', async () => {

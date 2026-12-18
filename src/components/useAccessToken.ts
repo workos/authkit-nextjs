@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useAuth } from './authkit-provider.js';
+import { useAccessTokenEndpoint, useAuth } from './authkit-provider.js';
 import { tokenStore } from './tokenStore.js';
 
 export interface UseAccessTokenReturn {
@@ -36,10 +36,10 @@ export interface UseAccessTokenReturn {
  */
 export function useAccessToken(): UseAccessTokenReturn {
   const { user, sessionId } = useAuth();
+  const endpoint = useAccessTokenEndpoint();
   const userId = user?.id;
   const userRef = useRef(user);
   userRef.current = user;
-  const prevSessionRef = useRef(sessionId);
   const prevUserIdRef = useRef(userId);
 
   const tokenState = useSyncExternalStore(tokenStore.subscribe, tokenStore.getSnapshot, tokenStore.getServerSnapshot);
@@ -56,33 +56,21 @@ export function useAccessToken(): UseAccessTokenReturn {
       setIsInitialTokenLoading(false);
       // Clear token when user logs out
       if (prevUserIdRef.current !== undefined) {
-        tokenStore.clearToken();
+        tokenStore.bindSession();
       }
       prevUserIdRef.current = undefined;
-      prevSessionRef.current = undefined;
       return;
     }
 
-    // Only clear token if user or session actually changed (not on initial mount)
-    const sessionChanged = prevSessionRef.current !== undefined && prevSessionRef.current !== sessionId;
-    const userChanged = prevUserIdRef.current !== undefined && prevUserIdRef.current !== userId;
-
-    if (sessionChanged || userChanged) {
-      tokenStore.clearToken();
-    }
-
-    prevSessionRef.current = sessionId;
+    tokenStore.bindSession(userId, sessionId);
     prevUserIdRef.current = userId;
 
     // Check if getAccessTokenSilently will actually fetch (not just return cached)
     const currentToken = tokenStore.getSnapshot().token;
     const tokenData = currentToken ? tokenStore.parseToken(currentToken) : null;
-    const willActuallyFetch = !currentToken || (tokenData && tokenData.isExpiring);
-
-    // Only show loading if we're actually going to fetch
-    if (willActuallyFetch) {
-      setIsInitialTokenLoading(true);
-    }
+    const willActuallyFetch = !currentToken || tokenData?.isExpiring === true;
+    setIsInitialTokenLoading(willActuallyFetch);
+    let active = true;
 
     /* istanbul ignore next */
     tokenStore
@@ -91,12 +79,13 @@ export function useAccessToken(): UseAccessTokenReturn {
         // Error is handled in the store
       })
       .finally(() => {
-        // Only clear loading if we were actually loading
-        if (willActuallyFetch) {
-          setIsInitialTokenLoading(false);
-        }
+        if (active && willActuallyFetch) setIsInitialTokenLoading(false);
       });
-  }, [userId, sessionId]);
+
+    return () => {
+      active = false;
+    };
+  }, [userId, sessionId, endpoint]);
 
   useEffect(() => {
     if (!user || typeof document === 'undefined') {
@@ -105,7 +94,7 @@ export function useAccessToken(): UseAccessTokenReturn {
 
     /* istanbul ignore next */
     const refreshIfNeeded = () => {
-      tokenStore.getAccessTokenSilently().catch(() => {
+      tokenStore.checkSessionOnWake().catch(() => {
         // Error is handled in the store
       });
     };
