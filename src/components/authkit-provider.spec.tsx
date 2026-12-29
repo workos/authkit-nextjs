@@ -665,4 +665,84 @@ describe('useAuth', () => {
 
     expect(handleSignOutAction).toHaveBeenCalledWith({ returnTo: '/home' });
   });
+
+  it('should surface amr from initialAuth, getAuthAction, and refreshAuthAction and clear it on error', async () => {
+    const mockUser = {
+      id: 'user-123',
+      email: 'test@example.com',
+      emailVerified: true,
+      profilePictureUrl: null,
+      name: null,
+      firstName: 'Test',
+      lastName: 'User',
+      object: 'user' as const,
+      createdAt: new Date('2024-01-01T00:00:00Z'),
+      updatedAt: new Date('2024-01-01T00:00:00Z'),
+      lastSignInAt: new Date('2024-01-01T00:00:00Z'),
+      externalId: null,
+      locale: 'en-US',
+      metadata: {},
+    };
+
+    const TestComponent = () => {
+      const auth = useAuth();
+      return (
+        <div>
+          <div data-testid="amr">{auth.amr ? auth.amr.join(',') : 'none'}</div>
+          <button data-testid="refresh" onClick={() => auth.refreshAuth()}>
+            Refresh
+          </button>
+          <button data-testid="reload" onClick={() => auth.getAuth()}>
+            Reload
+          </button>
+        </div>
+      );
+    };
+
+    const { getByTestId } = render(
+      <AuthKitProvider
+        initialAuth={{
+          user: mockUser,
+          sessionId: 'session-1',
+          amr: ['pwd'],
+        }}
+      >
+        <TestComponent />
+      </AuthKitProvider>,
+    );
+
+    expect(getByTestId('amr')).toHaveTextContent('pwd');
+
+    (refreshAuthAction as Mock).mockResolvedValueOnce({
+      user: mockUser,
+      sessionId: 'session-1',
+      amr: ['mfa', 'pwd'],
+    });
+
+    await act(async () => {
+      getByTestId('refresh').click();
+    });
+
+    expect(getByTestId('amr')).toHaveTextContent('mfa,pwd');
+
+    (getAuthAction as Mock).mockResolvedValueOnce({
+      user: mockUser,
+      sessionId: 'session-1',
+      amr: ['mfa', 'otp'],
+    });
+
+    await act(async () => {
+      getByTestId('reload').click();
+    });
+
+    expect(getByTestId('amr')).toHaveTextContent('mfa,otp');
+
+    (getAuthAction as Mock).mockRejectedValueOnce(new Error('network error'));
+
+    await act(async () => {
+      getByTestId('reload').click();
+    });
+
+    expect(getByTestId('amr')).toHaveTextContent('none');
+  });
 });

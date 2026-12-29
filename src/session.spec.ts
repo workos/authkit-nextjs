@@ -2255,5 +2255,115 @@ describe('session.ts', () => {
         await expect(saveSession(sessionData, 'https://example.com/callback')).resolves.not.toThrow();
       });
     });
+
+    describe('session AMR claim', () => {
+      it('should surface amr from the access token in withAuth()', async () => {
+        const accessToken = await generateTestToken({ amr: ['mfa', 'pwd'] });
+        const sealed = await sealData(
+          { accessToken, refreshToken: 'refresh-token', user: mockSession.user },
+          { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+        );
+        const nextHeaders = await headers();
+        nextHeaders.set('x-workos-session', sealed);
+
+        const auth = await withAuth();
+
+        expect(auth.user).toEqual(mockSession.user);
+        expect(auth.amr).toEqual(['mfa', 'pwd']);
+      });
+
+      it('should return amr as undefined in withAuth() when absent or malformed', async () => {
+        const withoutAmr = await generateTestToken();
+        const sealedWithout = await sealData(
+          { accessToken: withoutAmr, refreshToken: 'refresh-token', user: mockSession.user },
+          { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+        );
+        const nextHeaders = await headers();
+        nextHeaders.set('x-workos-session', sealedWithout);
+
+        const authWithout = await withAuth();
+        expect(authWithout.amr).toBeUndefined();
+
+        const malformedStringAmr = await generateTestToken({ amr: 'mfa' });
+        const sealedMalformed = await sealData(
+          { accessToken: malformedStringAmr, refreshToken: 'refresh-token', user: mockSession.user },
+          { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+        );
+        nextHeaders.set('x-workos-session', sealedMalformed);
+
+        const authMalformed = await withAuth();
+        expect(authMalformed.amr).toBeUndefined();
+
+        const malformedArrayAmr = await generateTestToken({ amr: ['mfa', 42] });
+        const sealedMalformedArray = await sealData(
+          { accessToken: malformedArrayAmr, refreshToken: 'refresh-token', user: mockSession.user },
+          { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+        );
+        nextHeaders.set('x-workos-session', sealedMalformedArray);
+
+        const authMalformedArray = await withAuth();
+        expect(authMalformedArray.amr).toBeUndefined();
+      });
+
+      it('should surface amr in updateSession() for both current and refreshed tokens', async () => {
+        const currentToken = await generateTestToken({ amr: ['pwd'] });
+        const request = new NextRequest(new URL('http://example.com/dashboard'));
+        request.cookies.set(
+          'wos-session',
+          await sealData(
+            { accessToken: currentToken, refreshToken: 'refresh-token', user: mockSession.user },
+            { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+          ),
+        );
+
+        const currentResult = await updateSession(request, {});
+        expect(currentResult.session.amr).toEqual(['pwd']);
+
+        const expiredToken = await generateTestToken({ amr: ['pwd'] }, true);
+        const refreshedToken = await generateTestToken({ amr: ['mfa', 'pwd'] });
+        mockExpiredAccessToken();
+        vi.spyOn(workos.userManagement, 'authenticateWithRefreshToken').mockResolvedValueOnce({
+          accessToken: refreshedToken,
+          refreshToken: 'new-refresh-token',
+          user: mockSession.user,
+          impersonator: undefined,
+        });
+
+        const expiredRequest = new NextRequest(new URL('http://example.com/dashboard'));
+        expiredRequest.cookies.set(
+          'wos-session',
+          await sealData(
+            { accessToken: expiredToken, refreshToken: 'refresh-token', user: mockSession.user },
+            { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+          ),
+        );
+
+        const refreshedResult = await updateSession(expiredRequest, {});
+        expect(refreshedResult.session.amr).toEqual(['mfa', 'pwd']);
+      });
+
+      it('should surface amr in refreshSession()', async () => {
+        const initialToken = await generateTestToken({ amr: ['pwd'] });
+        const refreshedToken = await generateTestToken({ amr: ['mfa', 'otp'] });
+        const nextCookies = await cookies();
+        nextCookies.set(
+          'wos-session',
+          await sealData(
+            { accessToken: initialToken, refreshToken: 'refresh-token', user: mockSession.user },
+            { password: process.env.WORKOS_COOKIE_PASSWORD as string },
+          ),
+        );
+
+        vi.spyOn(workos.userManagement, 'authenticateWithRefreshToken').mockResolvedValueOnce({
+          accessToken: refreshedToken,
+          refreshToken: 'new-refresh-token',
+          user: mockSession.user,
+          impersonator: undefined,
+        });
+
+        const refreshed = await refreshSession();
+        expect(refreshed.amr).toEqual(['mfa', 'otp']);
+      });
+    });
   });
 });

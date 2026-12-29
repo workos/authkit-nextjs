@@ -49,6 +49,11 @@ export interface UserInfo {
   permissions?: string[];
   entitlements?: string[];
   featureFlags?: string[];
+  /**
+   * Authentication Methods References (OIDC `amr` claim) carried on the access
+   * token, e.g. `['mfa', 'pwd']`. `undefined` when absent from the token.
+   */
+  amr?: ReadonlyArray<string>;
   impersonator?: Impersonator;
   accessToken: string;
 }
@@ -61,6 +66,7 @@ export interface NoUserInfo {
   permissions?: undefined;
   entitlements?: undefined;
   featureFlags?: undefined;
+  amr?: undefined;
   impersonator?: undefined;
   accessToken?: undefined;
 }
@@ -79,6 +85,11 @@ export interface AccessToken {
   permissions?: string[];
   entitlements?: string[];
   feature_flags?: string[];
+  /**
+   * Authentication Methods References (OIDC `amr` claim) when present on the
+   * WorkOS access token.
+   */
+  amr?: ReadonlyArray<string>;
 }
 
 export const StateSchema = v.object({

@@ -65,6 +65,13 @@ class AccessTokenVerificationError extends Error {
   }
 }
 
+function extractAmr(claim: unknown): ReadonlyArray<string> | undefined {
+  if (!Array.isArray(claim)) {
+    return undefined;
+  }
+  return claim.every((entry): entry is string => typeof entry === 'string') ? claim : undefined;
+}
+
 /**
  * Applies cache security headers with Vary header deduplication.
  * Only applies headers if the request is authenticated (has session, cookie, or Authorization header).
@@ -299,7 +306,9 @@ async function updateSession(
       permissions,
       entitlements,
       feature_flags: featureFlags,
+      amr: rawAmr,
     } = decodeJwt<AccessToken>(session.accessToken);
+    const amr = extractAmr(rawAmr);
 
     // Set JWT cookie if eagerAuth is enabled
     // Only set on document requests (initial page loads), not on API/RSC requests
@@ -321,6 +330,7 @@ async function updateSession(
         permissions,
         entitlements,
         featureFlags,
+        amr,
         impersonator: session.impersonator,
         accessToken: session.accessToken,
       },
@@ -415,7 +425,9 @@ async function updateSession(
       permissions,
       entitlements,
       feature_flags: featureFlags,
+      amr: rawAmr,
     } = decodeJwt<AccessToken>(accessToken);
+    const amr = extractAmr(rawAmr);
 
     options.onSessionRefreshSuccess?.({ accessToken, user, impersonator, organizationId });
 
@@ -429,6 +441,7 @@ async function updateSession(
         permissions,
         entitlements,
         featureFlags,
+        amr,
         impersonator,
         accessToken,
       },
@@ -557,7 +570,9 @@ async function refreshSession({
     permissions,
     entitlements,
     feature_flags: featureFlags,
+    amr: rawAmr,
   } = decodeJwt<AccessToken>(accessToken);
+  const amr = extractAmr(rawAmr);
 
   return {
     sessionId,
@@ -568,6 +583,7 @@ async function refreshSession({
     permissions,
     entitlements,
     featureFlags,
+    amr,
     impersonator,
     accessToken,
   };
@@ -676,7 +692,9 @@ async function withAuth(options?: { ensureSignedIn?: boolean }): Promise<UserInf
     permissions,
     entitlements,
     feature_flags: featureFlags,
+    amr: rawAmr,
   } = decodeJwt<AccessToken>(session.accessToken);
+  const amr = extractAmr(rawAmr);
 
   // Defense-in-depth (SEC-1219): bind the sealed `user` to the access token's
   // subject. `saveSession` seals whatever `user` object it is handed, so a
@@ -703,6 +721,7 @@ async function withAuth(options?: { ensureSignedIn?: boolean }): Promise<UserInf
     permissions,
     entitlements,
     featureFlags,
+    amr,
     impersonator: session.impersonator,
     accessToken: session.accessToken,
   };
