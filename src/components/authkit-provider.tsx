@@ -20,6 +20,7 @@ type AuthContextType = {
   permissions: string[] | undefined;
   entitlements: string[] | undefined;
   featureFlags: string[] | undefined;
+  amr: ReadonlyArray<string> | undefined;
   impersonator: Impersonator | undefined;
   loading: boolean;
   getAuth: (options?: { ensureSignedIn?: boolean }) => Promise<void>;
@@ -55,6 +56,7 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
   const [permissions, setPermissions] = useState<string[] | undefined>(initialAuth?.permissions);
   const [entitlements, setEntitlements] = useState<string[] | undefined>(initialAuth?.entitlements);
   const [featureFlags, setFeatureFlags] = useState<string[] | undefined>(initialAuth?.featureFlags);
+  const [amr, setAmr] = useState<ReadonlyArray<string> | undefined>(initialAuth?.amr);
   const [impersonator, setImpersonator] = useState<Impersonator | undefined>(initialAuth?.impersonator);
   const [loading, setLoading] = useState(!initialAuth);
   const redirectingRef = useRef(false);
@@ -86,6 +88,7 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
       setPermissions(auth.permissions);
       setEntitlements(auth.entitlements);
       setFeatureFlags(auth.featureFlags);
+      setAmr(auth.amr);
       setImpersonator(auth.impersonator);
     } catch {
       setUser(null);
@@ -96,6 +99,7 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
       setPermissions(undefined);
       setEntitlements(undefined);
       setFeatureFlags(undefined);
+      setAmr(undefined);
       setImpersonator(undefined);
     } finally {
       setLoading(false);
@@ -136,6 +140,7 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
         setPermissions(auth.permissions);
         setEntitlements(auth.entitlements);
         setFeatureFlags(auth.featureFlags);
+        setAmr(auth.amr);
         setImpersonator(auth.impersonator);
       } catch (error) {
         return error instanceof Error ? { error: error.message } : { error: String(error) };
@@ -214,6 +219,7 @@ export const AuthKitProvider = ({ children, onSessionExpired, initialAuth }: Aut
         permissions,
         entitlements,
         featureFlags,
+        amr,
         impersonator,
         loading,
         getAuth,
